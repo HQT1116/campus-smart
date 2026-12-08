@@ -1,0 +1,10 @@
+*** Begin Patch
+*** Update File: backend/tests/test_vector.py
+@@
++import logging
++
+ import pytest
+ from app.adapters.vector import ChromaVectorStore
+ from app.core.config import Settings
+ from app.core.errors import AppError
+*** End Patch

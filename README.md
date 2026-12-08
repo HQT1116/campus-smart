@@ -1,0 +1,229 @@
+# 校园智能服务平台
+
+本项目是校园智能服务平台，采用 FastAPI 后端与 Vue 3 前端。当前已实现聊天与记忆，以及 RAG 3A 核心代码：文本资料导入、在线 Embedding、本地 Chroma、资料问答和来源恢复。RAG 自动化验证已通过，真实供应商及检索质量仍待联调，启用方法见 [RAG 实施与运行说明](docs/implementation-rag.md)。场馆预约与账单目前仍是后端内存模拟接口；PDF、增强检索和复杂 Agent 编排留待后续。
+
+## 目录结构
+
+- `backend/`：FastAPI 应用、领域服务、适配器、Alembic 迁移和后端测试
+- `frontend/`：Vue 3 + TypeScript 前端、聊天工作台和前端测试
+- `docs/`：PRD、模块设计文档和接口说明
+- `.data/`：本地资料、解析产物和 Chroma 索引，不提交
+
+## 环境要求
+
+- Python 3.11，使用独立 Conda 环境 `campus-smart`
+- Node.js 18 及以上
+- MySQL 8（本机已安装，聊天模块的事实来源）
+- Redis 6+（运行在虚拟机中，Windows 通过虚拟机 IP 访问）
+- 一个兼容 OpenAI 协议的模型服务（本地或云端均可）
+
+Docker 是可选的：没有现成 MySQL/Redis 时可以用 Compose 起数据服务，也可以用 Compose 全栈运行，对照说明见 [部署与运行方式](docs/deployment.md)。
+
+## 1. 准备配置
+
+复制配置模板并填写：
+
+```powershell
+cd "D:\study file\实习文件\校园智能服务平台"
+Copy-Item .env.example .env
+```
+
+至少填写以下字段，密码中的特殊字符需要 URL 编码：
+
+- `MYSQL_URL`：本机 MySQL，例如 `mysql+asyncmy://root:<密码>@127.0.0.1:3306/campus_platform?charset=utf8mb4`
+- `REDIS_URL`：虚拟机 Redis，例如 `redis://<用户>:<密码>@<虚拟机IP>:6379/0`
+- `LLM_BASE_URL`、`LLM_API_KEY`、`LLM_MODEL`：模型服务地址、密钥和模型名
+
+`.env` 不要提交，仓库只提交 `.env.example`。
+
+## 2. 创建数据库
+
+在 MySQL 中创建数据库（Alembic 只建表，不建库）：
+
+```sql
+CREATE DATABASE campus_platform CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+```
+
+## 3. 安装后端依赖
+
+项目使用独立 Conda 环境 `campus-smart`。如果 Conda 激活正常：
+
+```powershell
+conda activate campus-smart
+python -c "import sys; print(sys.executable)"
+```
+
+输出应包含 `D:\condaenv\campus-smart\python.exe`。如果不激活环境，可直接使用绝对路径解释器：
+
+```powershell
+& "D:\condaenv\campus-smart\python.exe" -m pip install -r backend\requirements.txt
+```
+
+## 4. 执行数据库迁移
+
+应用启动不会自动建表，必须先执行迁移：
+
+```powershell
+& "D:\condaenv\campus-smart\python.exe" -s -m alembic -c backend\alembic.ini upgrade head
+```
+
+迁移脚本读取 `.env` 中的 `MYSQL_URL`。尚未填写时迁移会明确报错。
+
+## 5. 启动后端
+
+激活环境后执行：
+
+```powershell
+python -s -m uvicorn app.main:app --app-dir backend --reload --host 127.0.0.1 --port 8000
+```
+
+未激活环境时使用等价的绝对路径命令：
+
+```powershell
+& "D:\condaenv\campus-smart\python.exe" -s -m uvicorn app.main:app --app-dir backend --reload --host 127.0.0.1 --port 8000
+```
+
+必须带 `-s`，关闭 Python 的 user site（`%APPDATA%\Python\Python311\site-packages`）。本机该目录存在旧版 `protobuf 6.31.1`、`pydantic 2.12`、`fastapi`、`uvicorn` 等包，会排在 Conda 环境之前并覆盖 `campus-smart` 的依赖，典型症状是资料检索报 `VECTOR_STORE_UNAVAILABLE`，日志里 `error_type=VersionError`（protobuf `gencode ... runtime ...` 不兼容）。等价做法是先执行 `$env:PYTHONNOUSERSITE = '1'` 再启动。后端的所有命令（启动、迁移、测试、`app.cli.knowledge`）都应带 `-s` 或设置该变量。
+
+参数说明：
+
+- `app.main:app`：加载 `backend/app/main.py` 中的 FastAPI 应用对象
+- `--app-dir backend`：把 `backend/` 加入 Python 模块搜索路径
+- `--reload`：开发时检测代码变化并自动重启
+- `--host 127.0.0.1`：仅允许本机访问
+- `--port 8000`：后端监听 8000 端口
+
+启动后可以访问：
+
+- API 文档：<http://127.0.0.1:8000/docs>
+- 健康检查：<http://127.0.0.1:8000/api/v1/health>
+
+## 6. 启动前端
+
+打开第二个 PowerShell 窗口：
+
+```powershell
+cd "D:\study file\实习文件\校园智能服务平台\frontend"
+npm install
+npm run dev
+```
+
+前端默认运行在 <http://127.0.0.1:5173>，Vite 会把 `/api` 代理到 `http://127.0.0.1:8000`。
+
+## 7. 验证和停止服务
+
+保持后端窗口运行，在第三个 PowerShell 窗口执行：
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8000/api/v1/health
+```
+
+返回 `status=ok` 说明后端正常运行。在运行后端或前端的窗口按 `Ctrl + C` 即可停止。
+
+## 测试
+
+后端测试使用独立 SQLite 与可注入的模型/缓存替身，不会连接真实 MySQL、Redis 或付费模型：
+
+```powershell
+& "D:\condaenv\campus-smart\python.exe" -s -m pytest backend\tests -q
+```
+
+前端测试与生产构建：
+
+```powershell
+cd frontend
+npm test
+npm run build
+```
+
+真实外部依赖的集成测试需要显式提供测试专用连接串（数据库名必须以 `_test` 结尾，Redis 建议用独立 DB）：
+
+```powershell
+$env:TEST_MYSQL_URL='mysql+asyncmy://root:<密码>@127.0.0.1:3306/campus_platform_test?charset=utf8mb4'
+$env:TEST_REDIS_URL='redis://<用户>:<密码>@<虚拟机IP>:6379/15'
+& "D:\condaenv\campus-smart\python.exe" -s -m pytest backend\tests\test_external_integration.py -q
+```
+
+## 本地基础设施：三选一
+
+聊天与记忆模块需要 MySQL 和 Redis。前两种方式后端和前端都在宿主机运行，第三种把整个项目放进容器。
+
+### 方式 A：本机 MySQL + 已有 Redis（推荐）
+
+- MySQL：本机 `mysqld` 已在 `3306` 运行，在 `.env` 填好账号密码即可。
+- Redis：只要 `127.0.0.1:6379` 能 `PING` 通（虚拟机端口转发或已有容器都算），直接用 `redis://127.0.0.1:6379/0`。
+
+快速确认：
+
+```powershell
+Test-NetConnection 127.0.0.1 -Port 3306 -InformationLevel Quiet
+Test-NetConnection 127.0.0.1 -Port 6379 -InformationLevel Quiet
+```
+
+### 方式 B：用 Docker 起 MySQL 和 Redis
+
+只起数据服务时，显式写出服务名，避免把后端和前端也一起拉起来。启动前先确认端口占用：
+
+```powershell
+cd "D:\study file\实习文件\校园智能服务平台"
+Test-NetConnection 127.0.0.1 -Port 3306 -InformationLevel Quiet   # 本机 MySQL
+Test-NetConnection 127.0.0.1 -Port 6379 -InformationLevel Quiet   # 可能已有 Redis
+Test-NetConnection 127.0.0.1 -Port 3307 -InformationLevel Quiet   # Docker MySQL 用的端口
+docker compose up -d mysql redis
+docker compose ps
+```
+
+如果 `6379` 已经被现有 Redis 占用（例如 Docker Desktop 里已有容器或虚拟机端口转发），不要重复启动容器，只起 MySQL：
+
+```powershell
+docker compose up -d mysql
+```
+
+并把 `REDIS_URL` 指向已有的 Redis。查看已有容器：
+
+```powershell
+docker ps --format "{{.Names}} {{.Image}} {{.Ports}}"
+```
+
+说明：
+
+- MySQL 映射到宿主机 `3307`，避免与本机 `3306` 冲突；可用 `MYSQL_HOST_PORT` 覆盖。
+- 两个端口只绑定 `127.0.0.1`，不对局域网暴露。
+- MySQL 镜像为 `mysql:8.4`，首次运行会拉取；Redis 若已有镜像但 tag 不同，可用 `$env:REDIS_IMAGE='你的tag'` 覆盖，或先 `docker tag` 成 `redis:7.4-alpine`。
+- 数据保存在命名卷 `campus-smart_mysql_data` 和 `campus-smart_redis_data`。
+
+对应的 `.env`：
+
+```dotenv
+MYSQL_URL=mysql+asyncmy://campus:campus_dev_password@127.0.0.1:3307/campus_platform?charset=utf8mb4
+REDIS_URL=redis://127.0.0.1:6379/0
+```
+
+重置数据（会删除数据卷，谨慎使用）：
+
+```powershell
+docker compose down -v
+```
+
+### 方式 C：全栈容器化（frontend + backend + mysql + redis）
+
+适合换机器复现和演示。前端、后端、MySQL、Redis 全部在容器里，宿主机不需要安装 Python、Node 或数据库：
+
+```powershell
+cd "D:\study file\实习文件\校园智能服务平台"
+docker compose up -d --build
+docker compose run --rm backend python -m alembic -c alembic.ini upgrade head
+```
+
+启动后访问 <http://127.0.0.1:8080>（前端）和 <http://127.0.0.1:8000/docs>（后端文档）。第一次必须先执行迁移，应用不会自动建表。端口、数据卷、迁移细节和上线注意事项见 [部署与运行方式](docs/deployment.md)。
+
+Chroma：RAG 默认使用 `.data/rag/chroma` 本地目录。先停止后端再运行离线资料维护命令，配置和导入步骤见 [RAG 实施记录](docs/implementation-rag.md)。
+
+## 文档
+
+- `docs/PRD.md`：产品需求和 MVP 验收标准
+- [docs/ROADMAP.md](docs/ROADMAP.md)：开发阶段、验收目标、当前进度与下一步
+- `docs/deployment.md`：本地开发、Docker 全栈运行和上线注意事项
+- `AGENTS.md`：开发与 Agent 约束
+- `docs/design/`：API、聊天记忆、RAG、业务工具、编排和前端设计
+- `docs/implementation-chat.md`：聊天模块实施记录

@@ -1,0 +1,8 @@
+.env
+.data/
+.pytest_cache/
+**/__pycache__/
+frontend/node_modules/
+frontend/.npm-cache/
+frontend/dist/
+*.py[cod]

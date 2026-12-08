@@ -1,0 +1,64 @@
+import axios from 'axios'
+import { consumeEvents, type RawEvent } from './sse.ts'
+
+export const baseURL = import.meta.env?.VITE_API_BASE_URL ?? '/api/v1'
+export const api = axios.create({ baseURL, timeout: 15_000, headers: { 'Content-Type': 'application/json', 'X-Demo-User-Id': 'demo-user' } })
+
+export type MessageStatus = 'pending' | 'streaming' | 'completed' | 'failed' | 'interrupted' | 'unknown'
+export type AnswerMode = 'chat' | 'knowledge'
+export interface KnowledgeSource { source_id:string; document_id:string; version_id:string; version:number; chunk_id:string; title:string; heading_path:string[]; line_start:number|null; line_end:number|null; page_start:number|null; page_end:number|null; content_hash:string; excerpt:string; source_url:string|null }
+export interface KnowledgeMetadata { schema_version:number; answer_mode:AnswerMode; answer_status:'pending'|'answered'|'insufficient_evidence'; knowledge_base_revision:number; sources:KnowledgeSource[]; cited_source_ids:string[] }
+export interface KnowledgeChunk { content:string; title:string; heading_path:string[]; version:number; version_status:'ready'|'retired'; line_start?:number; line_end?:number; page_start?:number; page_end?:number }
+export interface ChatMessage { id: string; run_id?: string; role: 'user' | 'assistant'; content: string; status: MessageStatus; seq?: number; metadata?:KnowledgeMetadata|null }
+export interface Conversation { conversation_id: string; title: string; updated_at?: string; active_run_id?: string | null }
+export interface History { items: ChatMessage[]; has_more: boolean; next_before_seq: number | null }
+export interface RunSnapshot { run_id: string; conversation_id: string; status: MessageStatus | 'running'; user_message: ChatMessage; assistant_message: ChatMessage; error_code?: string; error_message?: string }
+export interface StreamEvent extends RawEvent { type: 'accepted' | 'retrieval_result' | 'message_delta' | 'tool_start' | 'tool_result' | 'error' | 'done'; request_id: string; run_id: string; conversation_id: string; event_seq: number; user_message_id?: string; assistant_message_id?: string; message_id?: string; content?: string; message?: string; code?: string; status?:string; knowledge_base_revision?:number; sources?:KnowledgeSource[]; answer_status?:KnowledgeMetadata['answer_status']; cited_source_ids?:string[] }
+
+export class ApiError extends Error {
+  code: string
+  details?: { run_id?: string; status?: string }
+  constructor(message: string, code: string, details?: { run_id?: string; status?: string }) {
+    super(message); this.code = code; this.details = details
+  }
+}
+
+async function checked(response: Response) {
+  const body = await response.json()
+  if (!response.ok || body.error) throw new ApiError(body.error?.message ?? '服务请求失败', body.error?.code ?? 'HTTP_ERROR', body.error?.details)
+  return body.data
+}
+export async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(baseURL + path, { ...init, headers: { 'Content-Type': 'application/json', 'X-Demo-User-Id': 'demo-user', ...init?.headers } })
+  return checked(response) as Promise<T>
+}
+export const createConversation = () => request<Conversation>('/conversations', { method: 'POST', body: '{}' })
+export const listConversations = (page = 1) => request<{ items: Conversation[]; total: number }>('/conversations?page=' + page + '&page_size=20')
+export const getHistory = (id: string, before?: number) => request<History>('/conversations/' + id + '/messages?limit=40' + (before ? '&before_seq=' + before : ''))
+export const getRun = (id: string) => request<RunSnapshot>('/chat/runs/' + id)
+export const getKnowledgeChunk = (id:string) => request<KnowledgeChunk>('/knowledge/chunks/' + encodeURIComponent(id))
+
+export async function streamChat(conversationId: string, clientRequestId: string, message: string, onEvent: (event: StreamEvent) => void, signal: AbortSignal, answerMode:AnswerMode='chat') {
+  const response = await fetch(baseURL + '/chat/stream', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Demo-User-Id': 'demo-user', Accept: 'text/event-stream' },
+    body: JSON.stringify({ conversation_id: conversationId, client_request_id: clientRequestId, message, answer_mode:answerMode }), signal,
+  })
+  if (!response.ok) await checked(response)
+  if (!response.body) throw new Error('聊天服务没有返回数据。')
+  let terminal = false
+  await consumeEvents(response.body, raw => {
+    const event = raw as StreamEvent
+    if (!['accepted', 'retrieval_result', 'message_delta', 'tool_start', 'tool_result', 'error', 'done'].includes(event.type)
+      || typeof event.run_id !== 'string' || typeof event.conversation_id !== 'string'
+      || !Number.isInteger(event.event_seq)) throw new Error('聊天事件格式无效。')
+    if (terminal) throw new Error('聊天终止后收到额外事件。')
+    if (event.type === 'message_delta' && typeof event.content !== 'string') throw new Error('聊天文本格式无效。')
+    if (event.type === 'retrieval_result' && (!['matched','no_evidence'].includes(event.status ?? '')
+      || !Number.isInteger(event.knowledge_base_revision) || !Array.isArray(event.sources) || event.sources.length>10
+      || (event.status==='matched') !== (event.sources.length>0)
+      || event.sources.some(s=>!s || typeof s.source_id!=='string' || typeof s.chunk_id!=='string' || typeof s.title!=='string' || typeof s.excerpt!=='string' || !Array.isArray(s.heading_path)))) throw new Error('资料来源格式无效。')
+    terminal = event.type === 'done' || event.type === 'error'
+    onEvent(event)
+  })
+  if (!terminal) throw new Error('连接提前结束，回答状态待确认。')
+}

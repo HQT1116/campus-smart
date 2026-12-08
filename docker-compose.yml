@@ -1,0 +1,93 @@
+# 校园智能服务平台：本地开发与演示用的 Docker Compose。
+#
+# 三种用法（都在仓库根目录执行）：
+#   1) 只用容器提供数据服务，后端/前端仍在宿主机跑：
+#        docker compose up -d mysql redis
+#   2) 全栈容器化（frontend + backend + mysql + redis）：
+#        docker compose up -d --build
+#   3) 只重建应用镜像：
+#        docker compose up -d --build backend frontend
+#
+# 全栈首次启动前必须先执行迁移（应用不会在启动时自动建表）：
+#   docker compose run --rm backend python -m alembic -c alembic.ini upgrade head
+#
+# 端口默认只绑定 127.0.0.1，不对外网暴露。可用环境变量覆盖：
+#   MYSQL_HOST_PORT / REDIS_HOST_PORT / BACKEND_HOST_PORT / FRONTEND_HOST_PORT
+#
+# 密钥与模型配置通过仓库根目录的 .env 注入容器，不会被打进镜像。
+# 正式认证尚未实现，容器内固定 APP_ENV=development 才能使用演示身份头，
+# 因此当前只适合本地和演示环境，详见 docs/deployment.md。
+
+name: campus-smart
+
+services:
+  mysql:
+    image: ${MYSQL_IMAGE:-mysql:8.4}
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-campus_platform}
+      MYSQL_USER: ${MYSQL_USER:-campus}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-campus_dev_password}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root_dev_password}
+      TZ: Asia/Shanghai
+    ports:
+      - "127.0.0.1:${MYSQL_HOST_PORT:-3307}:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+  redis:
+    image: ${REDIS_IMAGE:-redis:7.4-alpine}
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "127.0.0.1:${REDIS_HOST_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  backend:
+    build:
+      context: ./backend
+    environment:
+      # 认证尚未实现，development 之外的取值会让所有业务接口返回 401。
+      APP_ENV: ${APP_ENV:-development}
+      # 容器之间走服务名，不要用 127.0.0.1。
+      MYSQL_URL: "mysql+asyncmy://${MYSQL_USER:-campus}:${MYSQL_PASSWORD:-campus_dev_password}@mysql:3306/${MYSQL_DATABASE:-campus_platform}?charset=utf8mb4"
+      REDIS_URL: "redis://redis:6379/0"
+      # 留空则模型不可用，聊天接口返回 LLM_NOT_CONFIGURED（503），其它接口正常。
+      LLM_BASE_URL: "${LLM_BASE_URL:-}"
+      LLM_API_KEY: "${LLM_API_KEY:-}"
+      LLM_MODEL: "${LLM_MODEL:-}"
+      LLM_CONTEXT_WINDOW: "${LLM_CONTEXT_WINDOW:-32768}"
+      TZ: Asia/Shanghai
+    ports:
+      - "127.0.0.1:${BACKEND_HOST_PORT:-8000}:8000"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: ./frontend
+    ports:
+      - "127.0.0.1:${FRONTEND_HOST_PORT:-8080}:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+
+volumes:
+  mysql_data:
+  redis_data:
