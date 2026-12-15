@@ -1,6 +1,8 @@
 # 校园智能服务平台
 
-本项目是校园智能服务平台，采用 FastAPI 后端与 Vue 3 前端。已实现聊天与记忆、文本/PDF 导入、混合检索/重排及带来源问答，见 [RAG 实施记录](docs/implementation-rag.md)。“校园服务”提供受控查询与多轮预约/账单预览，业务使用 SQL 模拟存储，用户核对卡片并点击确认后幂等创建结果。左侧“我的预约”“账单中心”可直接使用表单，见 [业务实施与运行说明](docs/implementation-business.md)。现有模型认证错误待处理，在线改写和真实供应商工具调用待验收；正式质量测评后置。下一阶段为交付复现与运行验收。
+本项目是校园智能服务平台，采用 FastAPI 后端与 Vue 3 前端。已实现聊天与记忆、文本/PDF 导入、混合检索/重排及带来源问答，见 [RAG 实施记录](docs/implementation-rag.md)。“校园服务”支持受控查询、多轮预约/账单预览和用户按钮幂等确认，见 [业务说明](docs/implementation-business.md)。阶段 6 默认 Docker 交付已通过构建、空卷迁移、全栈核心流程、真实 MySQL/Redis 测试及重启恢复，见 [交付记录](docs/implementation-delivery.md)。2026-12-15 真实在线功能验收已通过 9 组场景、15 次聊天响应，覆盖在线改写、混合检索/本地重排、function calling、多轮预览/确认和重启后实时检索。期间修复最终回复内部工具标记泄漏，充值后完整复验通过，见 [在线验收记录](docs/implementation-online.md)。可选本地 RAG 容器与正式质量测评仍单列。
+
+**新会话从 [开发交接](docs/HANDOFF.md) 开始。** 用户已选择下一模块为“意图识别与自动路由”，目前尚未实现。当前状态以 [ROADMAP](docs/ROADMAP.md) 为准；[文档索引](docs/README.md) 区分现行契约、历史记录与原始设想，[一致性检查记录](docs/documentation-audit.md) 列出本次修正及保留限制。
 
 ## 目录结构
 
@@ -12,16 +14,16 @@
 ## 环境要求
 
 - Python 3.11，使用独立 Conda 环境 `campus-smart`
-- Node.js 18 及以上
+- Node.js 22.18 及以上（前端测试使用原生 TypeScript 执行；Docker 构建只编译产物）
 - MySQL 8（本机已安装，聊天模块的事实来源）
-- Redis 6+（运行在虚拟机中，Windows 通过虚拟机 IP 访问）
+- Redis 6+（复用已有可达实例；当前工作区为已有 Docker 容器，虚拟机实例也可通过 REDIS_URL 配置）
 - 一个兼容 OpenAI 协议的模型服务（本地或云端均可）
 
 Docker 是可选的：没有现成 MySQL/Redis 时可以用 Compose 起数据服务，也可以用 Compose 全栈运行，对照说明见 [部署与运行方式](docs/deployment.md)。
 
 ## 1. 准备配置
 
-复制配置模板并填写：
+首次运行且没有 .env 时复制配置模板并填写；已有配置时保留原文件：
 
 ```powershell
 cd "D:\study file\实习文件\校园智能服务平台"
@@ -31,7 +33,7 @@ Copy-Item .env.example .env
 至少填写以下字段，密码中的特殊字符需要 URL 编码：
 
 - `MYSQL_URL`：本机 MySQL，例如 `mysql+asyncmy://root:<密码>@127.0.0.1:3306/campus_platform?charset=utf8mb4`
-- `REDIS_URL`：虚拟机 Redis，例如 `redis://<用户>:<密码>@<虚拟机IP>:6379/0`
+- `REDIS_URL`：已有 Redis 的实际地址；当前工作区映射到本机 6379，虚拟机实例则填写可达虚拟机 IP。用户名、密码按实例认证方式填写。
 - `LLM_BASE_URL`、`LLM_API_KEY`、`LLM_MODEL`：模型服务地址、密钥和模型名
 
 `.env` 不要提交，仓库只提交 `.env.example`。
@@ -74,13 +76,13 @@ python -c "import sys; print(sys.executable)"
 激活环境后执行：
 
 ```powershell
-python -s -m uvicorn app.main:app --app-dir backend --reload --host 127.0.0.1 --port 8000
+python -s -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000
 ```
 
 未激活环境时使用等价的绝对路径命令：
 
 ```powershell
-& "D:\condaenv\campus-smart\python.exe" -s -m uvicorn app.main:app --app-dir backend --reload --host 127.0.0.1 --port 8000
+& "D:\condaenv\campus-smart\python.exe" -s -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000
 ```
 
 必须带 `-s`，关闭 Python 的 user site（`%APPDATA%\Python\Python311\site-packages`）。本机该目录存在旧版 `protobuf 6.31.1`、`pydantic 2.12`、`fastapi`、`uvicorn` 等包，会排在 Conda 环境之前并覆盖 `campus-smart` 的依赖，典型症状是资料检索报 `VECTOR_STORE_UNAVAILABLE`，日志里 `error_type=VersionError`（protobuf `gencode ... runtime ...` 不兼容）。等价做法是先执行 `$env:PYTHONNOUSERSITE = '1'` 再启动。后端的所有命令（启动、迁移、测试、`app.cli.knowledge`）都应带 `-s` 或设置该变量。
@@ -89,7 +91,7 @@ python -s -m uvicorn app.main:app --app-dir backend --reload --host 127.0.0.1 --
 
 - `app.main:app`：加载 `backend/app/main.py` 中的 FastAPI 应用对象
 - `--app-dir backend`：把 `backend/` 加入 Python 模块搜索路径
-- `--reload`：开发时检测代码变化并自动重启
+- Windows 使用本地重排时保持单 worker，不加 `--reload`：当前 Uvicorn 的重载模式使用不支持异步子进程的事件循环，会导致重排启动 `NotImplementedError`。修改代码后手动重启；启动成功需看到 `Application startup complete` 和服务监听日志。
 - `--host 127.0.0.1`：仅允许本机访问
 - `--port 8000`：后端监听 8000 端口
 
@@ -97,6 +99,8 @@ python -s -m uvicorn app.main:app --app-dir backend --reload --host 127.0.0.1 --
 
 - API 文档：<http://127.0.0.1:8000/docs>
 - 健康检查：<http://127.0.0.1:8000/api/v1/health>
+
+若 Vite 显示 `http proxy error` / `ECONNREFUSED`，先确认后端已成功启动。后端启动失败时，开发代理可能返回空的 HTTP 500；旧前端随后解析 JSON 会显示 `Unexpected end of JSON input`，应先处理后端终端中的首个异常。
 
 ## 6. 启动前端
 
@@ -118,7 +122,7 @@ npm run dev
 Invoke-RestMethod http://127.0.0.1:8000/api/v1/health
 ```
 
-返回 `status=ok` 说明后端正常运行。在运行后端或前端的窗口按 `Ctrl + C` 即可停止。
+返回 `data.status=ok` 只说明 API 进程存活，不证明数据库、模型、Embedding 或重排可用；功能可用性需另查实际接口。在运行后端或前端的窗口按 `Ctrl + C` 即可停止。
 
 ## 测试
 
@@ -140,7 +144,7 @@ npm run build
 
 ```powershell
 $env:TEST_MYSQL_URL='mysql+asyncmy://root:<密码>@127.0.0.1:3306/campus_platform_test?charset=utf8mb4'
-$env:TEST_REDIS_URL='redis://<用户>:<密码>@<虚拟机IP>:6379/15'
+$env:TEST_REDIS_URL='redis://<用户>:<密码>@<测试Redis地址>:6379/15'
 & "D:\condaenv\campus-smart\python.exe" -s -m pytest backend\tests\test_external_integration.py -q
 ```
 
@@ -173,7 +177,7 @@ docker compose up -d mysql redis
 docker compose ps
 ```
 
-如果 `6379` 已经被现有 Redis 占用（例如 Docker Desktop 里已有容器或虚拟机端口转发），不要重复启动容器，只起 MySQL：
+如果准备复用已有的 Redis，就只起 MySQL；Compose 新 Redis 默认映射 6380，与已有 6379 隔离：
 
 ```powershell
 docker compose up -d mysql
@@ -192,12 +196,14 @@ docker ps --format "{{.Names}} {{.Image}} {{.Ports}}"
 - MySQL 镜像为 `mysql:8.4`，首次运行会拉取；Redis 若已有镜像但 tag 不同，可用 `$env:REDIS_IMAGE='你的tag'` 覆盖，或先 `docker tag` 成 `redis:7.4-alpine`。
 - 数据保存在命名卷 `campus-smart_mysql_data` 和 `campus-smart_redis_data`。
 
-对应的 `.env`：
+源码应用连接上述 Compose 数据服务时，对应的 `.env`（复用已有 Redis 则保留原连接串）：
 
 ```dotenv
-MYSQL_URL=mysql+asyncmy://campus:campus_dev_password@127.0.0.1:3307/campus_platform?charset=utf8mb4
-REDIS_URL=redis://127.0.0.1:6379/0
+MYSQL_URL=mysql+asyncmy://campus:campus_dev_password@127.0.0.1:3307/campus_platform?charset=utf8mb4&allow_public_key_retrieval=true
+REDIS_URL=redis://127.0.0.1:6380/0
 ```
+
+上面的 MySQL 公钥获取参数仅用于本地隔离演示，适配 asyncmy 0.3 与 MySQL 8 的默认认证；公开部署应使用验证服务器身份的 TLS 或固定公钥。
 
 重置数据（会删除数据卷，谨慎使用）：
 
@@ -211,15 +217,20 @@ docker compose down -v
 
 ```powershell
 cd "D:\study file\实习文件\校园智能服务平台"
-docker compose up -d --build
-docker compose run --rm backend python -m alembic -c alembic.ini upgrade head
+docker compose build backend frontend
+docker compose up -d --wait mysql redis
+docker compose run --rm --no-deps backend python -m alembic -c alembic.ini upgrade head
+docker compose up -d --wait backend frontend
 ```
 
-启动后访问 <http://127.0.0.1:8080>（前端）和 <http://127.0.0.1:8000/docs>（后端文档）。第一次必须先执行迁移，应用不会自动建表。端口、数据卷、迁移细节和上线注意事项见 [部署与运行方式](docs/deployment.md)。
+启动后访问 <http://127.0.0.1:8080>（前端）和 <http://127.0.0.1:8000/docs>（后端文档）。应用不会自动建表。Compose Redis 默认映射 6380，避免已有 6379；RAG 配置、持久化、资料导入、本地模型与隔离验收见 [部署与运行交接](docs/deployment.md)。
 
 Chroma：RAG 默认使用 `.data/rag/chroma` 本地目录。先停止后端再运行离线资料维护命令，配置和导入步骤见 [RAG 实施记录](docs/implementation-rag.md)。
 
 ## 文档
+
+- [docs/README.md](docs/README.md)：阅读顺序、文档职责与历史记录边界
+- [docs/HANDOFF.md](docs/HANDOFF.md)：当前实现、验证基线与下一模块交接
 
 - `docs/PRD.md`：产品需求和 MVP 验收标准
 - [docs/ROADMAP.md](docs/ROADMAP.md)：开发阶段、验收目标、当前进度与下一步
@@ -227,3 +238,6 @@ Chroma：RAG 默认使用 `.data/rag/chroma` 本地目录。先停止后端再�
 - `AGENTS.md`：开发与 Agent 约束
 - `docs/design/`：API、聊天记忆、RAG、业务工具、编排和前端设计
 - `docs/implementation-chat.md`：聊天模块实施记录
+- [docs/implementation-delivery.md](docs/implementation-delivery.md)：阶段 6 的运行证据与交付边界
+- [docs/implementation-online.md](docs/implementation-online.md)：真实在线功能验收、问题修复及复验结果
+- [scripts/online/README.md](scripts/online/README.md)：显式在线功能验收的运行方式与副作用

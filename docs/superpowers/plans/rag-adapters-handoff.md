@@ -1,5 +1,7 @@
 # RAG adapters handoff
 
+> 2026-12-08 阶段 3A 的历史交接，当前实现已补齐来源哈希验证和导入瞬态失败重试；下面“已知限制/后续”仅描述当时，不是当前待办。最新进度见 [ROADMAP](../../ROADMAP.md)，新会话读 [HANDOFF](../../HANDOFF.md)。
+
 Task 2 implementation completed in shared workspace. All parent/peer task message payloads arrive empty in this agent, so this file also provides an on-disk handoff. Additional work can be written into `rag-adapters-followup.md` in this directory.
 
 ## Implemented

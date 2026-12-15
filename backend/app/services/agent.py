@@ -1,6 +1,7 @@
 """A bounded read-only function-calling loop, separate from chat transport."""
 import asyncio
 import json
+from dataclasses import replace
 from time import monotonic
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -8,6 +9,7 @@ from zoneinfo import ZoneInfo
 from pydantic import ValidationError
 
 from app.core.errors import AppError
+from app.adapters.llm import ModelChunk
 from app.schemas.tools import ToolContext, ToolDecision
 
 TOOLS_SYSTEM = ('你是校园模拟服务助手，只能使用提供的工具查询场馆、空闲时间、本人预约账单或生成预览。'
@@ -30,6 +32,26 @@ class AgentService:
         size = len(json.dumps({'messages':messages, 'tools':definitions}, ensure_ascii=False).encode('utf-8'))
         if size > self.settings.input_budget:
             raise AppError('AGENT_CONTEXT_LIMIT', '校园服务查询上下文过长，请缩小范围或新建对话。', 400)
+
+    async def _answer(self, messages):
+        # Hold only a possible marker prefix so split deltas cannot leak it.
+        marker, pending = '<｜DSML｜', ''
+        source = self.model.stream(messages)
+        try:
+            async for chunk in source:
+                pending += chunk.content
+                if marker in pending:
+                    raise AppError('MODEL_TOOL_RESPONSE_INVALID', '模型返回了无效的工具文本，请重新提问。', 503)
+                held = 0 if chunk.finish_reason else max(
+                    (n for n in range(1, len(marker)) if pending.endswith(marker[:n])), default=0)
+                visible = pending[:-held] if held else pending
+                pending = pending[-held:] if held else ''
+                yield replace(chunk, content=visible)
+            if pending:
+                yield ModelChunk(content=pending)
+        finally:
+            if hasattr(source, 'aclose'):
+                await source.aclose()
 
     async def stream(self, user, ids, messages, emit):
         deadline = monotonic() + self.settings.agent_timeout_seconds
@@ -62,9 +84,12 @@ class AgentService:
             except ValidationError:
                 raise AppError('MODEL_TOOL_RESPONSE_INVALID', '模型工具请求格式无效。', 503) from None
             if not decision.calls:
-                final = messages + [{'role':'system','content':'查询阶段已结束。根据已有工具结果回答或追问，不得声称执行未完成的操作。'}]
+                final = messages + [{'role':'system','content':
+                    '工具调用阶段已经结束，现在只输出面向用户的自然语言回答或追问，不再调用工具。'
+                    '不得输出工具协议、内部标记、函数调用或伪造工具结果，不得声称执行未完成的操作。'
+                    '用户用文字确认时，只引导核对界面预览并点击确认按钮；不要查询账单或预约来代替确认。'}]
                 self._budget(final, [])
-                source = self.model.stream(final)
+                source = self._answer(final)
                 try:
                     async for chunk in source:
                         yield chunk

@@ -1,5 +1,7 @@
 # 场馆与账单闭环 Implementation Plan
 
+> 历史执行计划，阶段 5 已完成；阶段 6 默认交付与真实在线功能验收均已有证据。下面执行指令和“下一阶段 6”属于当时上下文，不重新触发任务。当前下一模块见 [HANDOFF](../../HANDOFF.md)。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 完成模拟业务持久化、多轮补全、不可变预览、用户确认、幂等写入及结果展示。

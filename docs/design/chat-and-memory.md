@@ -1,6 +1,6 @@
 # 聊天与记忆模块技术设计
 
-2026-12-15 阶段 5：tools 模式新增本人预约查询及预约/账单预览。精确多轮槽位通过 SQL BusinessDraft 保存；不把业务正文存入工具审计或 Redis 记忆。前端读取当前会话业务预览；最终确认独立于聊天生成，仅接受用户点击后的 HTTP 请求。详见 [业务设计](venue-and-billing-tools.md)。
+2026-12-15 阶段 5：tools 模式新增本人预约查询及预约/账单预览。精确多轮槽位通过 SQL BusinessDraft 保存，原始结构化工具参数/结果不复制到安全审计或 Redis 上下文；模型生成的正常业务答复仍作为聊天消息保存并可进入近期缓存，其中可能含用户本人业务信息。前端通过授权 API 读取业务预览，最终确认独立于聊天生成，仅接受用户点击后的 HTTP 请求。详见 [业务设计](venue-and-billing-tools.md)。
 
 2026-12-15 阶段 4：新增 tools 模式，使用受控只读 Agent；记忆组装使用独立系统规则，当前日期按 Asia/Shanghai。历史和运行快照增加安全 tool_calls 数组，原始工具结果仅存在当前模型上下文，不进入长期记忆缓存。tool_start/tool_result 在文本前或查询间发出；失败先发安全结果状态，再发 error。最终 done 仍要求回答成功落库。详见 [Agent 设计](agent-orchestration.md)。
 
@@ -8,7 +8,7 @@
 
 > 2026-12-08 RAG 3A 增量：请求可指定 answer_mode（默认 chat），knowledge 使用独立检索服务及证据预算；先保留当前输入与证据，再装近期完整轮次和摘要。新增 retrieval_result 事件及消息来源 metadata；最终正文、引用集合与 completed 同事务保存，done 后发。旧幂等指纹兼容 chat，新指纹同时约束模式。无证据不调用回答模型，资料不足作为有效答复；依赖故障保持 failed/error。原阶段描述中的“未实现 RAG”指聊天阶段边界，增量契约以 [RAG 设计](rag.md) 为准，真实依赖验收另记。
 
-> 更新日期：2026-12-07。状态：核心实现及本轮一致性修正已通过自动化回归。模型接入、数据表迁移、SSE、近期缓存、滚动摘要和前端恢复已有实现；真实依赖联调尚待验收，验证边界见第 12 节。
+> 更新日期：2026-12-15。聊天、RAG 和受控业务模式已实现；当前使用 MySQL 事实存储、Redis 近期缓存及 MySQL 会话内滚动摘要。真实 MySQL/Redis 专用测试已在阶段 6 通过，真实模型 HTTP 联调已通过 9 组场景；本轮没有触发长对话在线摘要，摘要能力已有离线回归，不能合并宣称在线全覆盖。见 [交付记录](../implementation-delivery.md)、[在线记录](../implementation-online.md)。第 12 节为 2026-12-07 的历史证据。
 
 ## 1. 目标与运行前提
 
@@ -21,7 +21,7 @@
 - 处理重复提交、同一会话并发发送、模型超时、客户端断开和后端异常重启。
 - 前端保存后端生成的会话/消息 ID，展示增量文本，恢复最终消息状态。
 
-本阶段不实现跨会话向量记忆、用户画像自动学习、真实 RAG、业务工具执行、自动事件重放、回答编辑/分支或独立任务队列。后续工具可复用本模块的运行 ID、事件和消息元数据，但预约与账单写入仍由各自的确认流程控制。
+当前不实现跨会话向量记忆、用户画像自动学习、自动事件重放、回答编辑/分支或独立任务队列。RAG 与业务工具已按开头增量接入；精确业务状态保存在 SQL 草稿/预览中，预约与账单结果写入由独立确认流程控制。
 
 ### 1.2 已有基础设施
 
@@ -57,9 +57,9 @@ flowchart LR
 | --- | --- |
 | 用户上下文依赖 | 在服务端得到 user_id，并控制演示身份只在开发环境生效 |
 | ChatService | 接受聊天请求、分配运行与消息、控制并发、流式生成、提交终态 |
-| ConversationService | 会话创建/分页、消息读取、资源归属检查 |
+| ChatRepository | 会话创建/分页、消息读取、资源归属和 SQL 事务检查；当前没有独立 ConversationService 类 |
 | MemoryService | 读取/重建近期记忆、维护摘要覆盖范围、缓存版本核对 |
-| ContextBuilder | 按角色、完整轮次和 token 预算组装模型输入 |
+| MemoryService 的上下文构建方法 | 按角色、完整轮次和 token 预算组装输入；ContextBuilder 是设计职责名，当前不是独立类 |
 | LLMAdapter | 统一流式输出、摘要接口、超时和上游错误映射 |
 | Repository / RedisMemoryStore | 分别封装 SQL 事务与 Redis 读写，不暴露给前端 |
 
@@ -96,10 +96,10 @@ flowchart LR
 | --- | --- |
 | id / conversation_id / run_id | 消息主键、所属会话、产生此消息的运行 |
 | seq | 会话内递增序号，唯一约束 (conversation_id, seq) |
-| role | 本阶段为 user 或 assistant；未来 tool 消息由后端受控写入 |
+| role | 持久化聊天消息为 user 或 assistant；模型工具协议的 assistant/tool 消息只在当前 Agent 上下文流转，安全调用记录另存 tool_calls |
 | content | LONGTEXT，保存原始用户文本或模型回答/已保存的部分回答 |
 | status | pending、streaming、completed、failed、interrupted |
-| metadata | 可空 JSON，预留引用与工具结果摘要，不保存模型私有推理过程 |
+| metadata | 可空 JSON，保存 RAG 来源/引用及非空降级；安全工具记录读取 tool_calls 表后组装为消息 tool_calls，不存原始结果或模型思考 |
 | created_at / updated_at | 创建与最近持久化时间 |
 
 接受新请求时，在一个事务中创建 completed 用户消息和 pending 助手消息，分别分配连续 seq。首次保存文本后助手变为 streaming；终态为 completed、failed 或 interrupted。历史列表可展示失败轮次，但后续模型输入只使用 completed 运行的完整用户/助手配对。
@@ -110,7 +110,7 @@ flowchart LR
 | --- | --- |
 | id / conversation_id / user_id | 运行主键、会话及用户归属 |
 | client_request_id | 前端为一次逻辑发送生成的 UUID；网络重复提交保持不变 |
-| payload_hash | 规范化当前文本与 conversation_id 的哈希，用于检测幂等键被不同内容复用 |
+| payload_hash / payload_hash_version | 当前 v2 为 conversation_id + answer_mode + 规范化文本哈希；v1 仅兼容 chat，用于检测幂等键被不同内容或模式复用 |
 | user_message_id / assistant_message_id | 对应本轮两条消息 |
 | status | pending、running、completed、failed、interrupted |
 | lease_expires_at | 固定执行租约截止时间，用于崩溃恢复和阻止过期执行写回 |
@@ -160,7 +160,7 @@ stateDiagram-v2
 | POST /conversations | 可选 title | 201；返回 conversation_id、title、created_at、updated_at |
 | GET /conversations | page 默认 1，page_size 默认 20、最大 100 | 返回 items、total、page、page_size；按 updated_at、id 倒序 |
 | GET /conversations/{id}/messages | before_seq 可空且为正整数，limit 默认 50、最大 100 | 默认取最新一页；传 before_seq 时取更早消息。页内按 seq 升序，返回 items、next_before_seq、has_more；消息含 id、run_id、role、content、status、seq、时间和 metadata |
-| POST /chat/stream | conversation_id、client_request_id、message | 接受成功为 SSE；详细约束见下文 |
+| POST /chat/stream | conversation_id、client_request_id、message，可选 answer_mode=chat|knowledge|tools | 接受成功为 SSE；auto 未实现 |
 | GET /chat/runs/{run_id} | 无请求体 | 返回运行状态、conversation_id、两条消息 ID、助手已保存内容、error_code、usage、updated_at |
 
 首条消息发送前，前端显式创建会话；chat/stream 的 conversation_id 不再可空。这样网络重试不会创建多个会话。
@@ -206,7 +206,7 @@ POST SSE 使用 fetch 和 ReadableStream，不使用只支持 GET 的浏览器�
 
 ### 5.1 统一事件格式
 
-命名事件和 JSON type 必须一致，统一为 accepted、message_delta、tool_start、tool_result、error、done。所有业务事件包含 type、request_id、run_id、conversation_id 和单调递增的 event_seq。
+命名事件和 JSON type 必须一致，统一为 accepted、retrieval_result、message_delta、tool_start、tool_result、error、done。retrieval_result 只用于 knowledge，tool_start/tool_result 用于 tools。所有业务事件包含 type、request_id、run_id、conversation_id 和单调递增的 event_seq。
 
 ```text
 id: <run_id>:1
@@ -227,7 +227,8 @@ data: {"type":"done","request_id":"...","run_id":"...","conversation_id":"...","
 | --- | --- |
 | accepted | 请求与两条消息已写入 MySQL；前端将临时消息 ID 替换为服务端 ID |
 | message_delta | 将 content 追加到指定助手消息；增量文本此时不一定已全部落盘 |
-| tool_start / tool_result | 预留工具名、调用 ID、状态和脱敏结果；本阶段不产生工具执行 |
+| retrieval_result | knowledge 检索状态、可回查来源、降级标志及可选澄清标志；不代表最终回答已完成 |
+| tool_start / tool_result | 当前已产生工具名称、调用 ID、安全状态、耗时和错误码；不传原始工具参数或私人结果正文 |
 | error | 包含 code、message、retryable；表示失败或中断，不随后发送成功 done |
 | done | 完整回答、运行终态和上下文版本已经在 MySQL 成功提交，表示可恢复的成功 |
 
@@ -424,7 +425,7 @@ Redis 按实际认证方式填写：仅密码认证可省略用户名；无认�
 
 自动化验证包含服务层单元测试、API/SSE 测试、独立 MySQL/Redis 集成测试和前端交互测试。模型单元测试用可注入的流式适配器模拟错误；真实模型另做少量显式启用的联调，不在每次测试中产生外部费用。
 
-## 12. 本轮修正与验证记录
+## 12. 2026-12-07 历史修正与验证记录
 
 2026-12-07，先更新行为约定，再增加失败测试并修复代码。未修改表结构、实际 .env、依赖清单或部署方式。
 

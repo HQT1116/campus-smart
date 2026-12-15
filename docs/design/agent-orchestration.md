@@ -1,6 +1,6 @@
 # Agent 编排设计
 
-更新日期：2026-12-15。阶段 4 代码/全量回归和本地功能冒烟通过，真实供应商 function calling 待验收；复杂 Orchestrator、MCP、多 Agent 编排留到后续。
+更新日期：2026-12-15。真实供应商查询/预览 function calling、最终回答、确认后查询已通过在线验收；内部标记泄漏修复已通过离线回归及充值后的完整在线复验，见 [在线记录](../implementation-online.md)。复杂 Orchestrator、MCP、多 Agent 编排留到后续。
 
 阶段 5 增量：SQLBusinessAdapter 替代运行时内存数据；白名单新增 list_reservations、preview_reservation、preview_bill。预览工具接受部分参数，SQL 草稿按 user/conversation/kind 合并，返回受 Pydantic 约束的 needs_clarification/missing_fields 或不可变的 pending_confirmation 预览。reset=true 开始新草稿；修改参数取消旧待确认预览。确认工具不注册，confirm_reservation/confirm_bill 一律 TOOL_NOT_ALLOWED；用户核对前端完整快照后点击按钮，通过独立 HTTP 确认。SSE 仍只承载安全状态，业务预览正文通过有权限的 GET /business/previews 恢复。预算、审计、无自动重试约束不变。完整契约见 [业务设计](venue-and-billing-tools.md)。
 
@@ -10,13 +10,15 @@
 
 阶段 4 首批开放 list_venues、check_availability、list_bills；阶段 5 按上文增加查询/预览，确认保留在用户 HTTP 操作边界。工具定义从固定注册表和 Pydantic Schema 生成，不接受动态工具、任意 URL、代码或用户身份参数。
 
-独立模型适配器 decide_tools 使用 OpenAI 兼容 function calling，非流式完整校验后才执行。模型可连续查询或决定开始回答；最终回答使用既有文本 SSE。缺失场馆/日期时追问，不编造查询结果。工具返回模拟数据，回答必须说明模拟属性；禁止声称已预约或创建账单。历史、摘要和工具正文都是不可信数据。
+独立模型适配器 decide_tools 使用 OpenAI 兼容 function calling，非流式完整校验后才执行。模型可连续查询/保存预览或决定回答，最终回答使用既有文本 SSE。缺字段时追问，不编造查询结果。必须说明模拟属性；只有当前成功的 list_reservations/list_bills 结果才能支持已确认预约/已创建账单的陈述，pending_confirmation 预览不能作为成功依据。历史、摘要和工具正文都是不可信数据。
+
+2026-12-15 在线验收补充：供应商曾在最终文本中输出内部 `<｜DSML｜` 工具标记。最终生成提示明确要求只输出面向用户的自然语言，不能再次请求工具；流式出口跨增量识别该标记，发现后以既有 MODEL_TOOL_RESPONSE_INVALID 结束，不展示或执行标记。保留已成功的工具审计和业务预览，未确认不写入。不得将这类非空输出判为成功；验收同时检查回答内容。
 
 ## 执行边界
 
 - 默认最多 3 次决策（含最后一次决定回答）、总计 4 次工具调用，按模型返回顺序串行执行。批次超过剩余预算时整个批次不执行；达到最后一步仍提出调用时停止并返回 AGENT_STEP_LIMIT。模型响应包含重复调用 ID、非法 JSON、未知结构或截断时返回 MODEL_TOOL_RESPONSE_INVALID。无自动重试。
 - 单工具默认 5 秒，Agent 从决策到最终流式回答共 30 秒，仍受聊天总超时和 run 租约约束；超时分别为 TOOL_TIMEOUT、AGENT_TIMEOUT。取消立即传播，不能继续下一个调用。
-- 每个调用使用服务端 user/conversation/run 上下文，执行前检查会话归属、运行活动状态和租约。list_bills 在服务层先按当前用户过滤，输出无其他用户数据；Schema 禁止 user_id 等额外字段。非法/写入工具名返回 TOOL_NOT_ALLOWED。
+- 每个调用使用服务端 user/conversation/run 上下文，执行前检查会话归属、运行活动状态和租约。私人列表使用当前用户过滤，输出无其他用户数据；Schema 禁止 user_id 等额外字段。未注册工具、confirm_reservation/confirm_bill 等结果写入工具一律 TOOL_NOT_ALLOWED；白名单 preview_* 可以保存 SQL 草稿/预览，但不能创建预约/账单结果。
 - 参数严格校验（空参数对象、场馆编号、ISO 日期）；结果也经 Pydantic 校验，有界序列化。每轮计入完整消息、函数 Schema、调用参数和结果的保守 UTF-8 预算，超限返回 AGENT_CONTEXT_LIMIT，结果过大返回 TOOL_RESULT_LIMIT，不静默截掉证据。
 - 模型和业务适配器均可替换；查询放在 BusinessQueryService，HTTP 与 Agent 共用。阶段 5 使用 BusinessWorkflowService/BusinessRepository 管理预览和确认事务，旧内存确认正文已禁用。
 
@@ -30,4 +32,4 @@ SSE tool_start 返回 tool_call_id、tool_name、status=running；tool_result �
 
 ## 验证
 
-失败测试先覆盖：真实服务层用户过滤、严格参数、非法工具/写工具、所有权、失败审计、取消、超时；模型协议 JSON/截断/重复 ID；循环与调用预算；完整 API→模型 HTTP 替身→只读工具→SSE→SQL 历史/恢复；前端状态及错误恢复。完成后运行后端全量、前端测试、构建以及 SQLite 升降级与 MySQL 离线 DDL。在线供应商认证问题另列，不用替身结果宣称在线模型可用。正式质量测评继续后置。
+阶段 4 失败测试先覆盖：真实服务层用户过滤、严格参数、非法工具/写工具、所有权、失败审计、取消、超时；模型协议 JSON/截断/重复 ID；循环与调用预算；完整 API→模型 HTTP 替身→只读工具→SSE→SQL 历史/恢复；前端状态及错误恢复。阶段 5 增加草稿/预览和独立确认边界，回归命令及结果见各阶段实施记录。后端全量、前端测试、构建以及 SQLite 升降级与 MySQL 离线 DDL 已有验证。真实供应商曾有认证阻塞，充值后的在线功能复验已通过；替身结果与在线结果分别记录。正式质量测评继续后置。

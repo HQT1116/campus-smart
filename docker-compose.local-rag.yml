@@ -1,0 +1,20 @@
+# docker compose -f docker-compose.yml -f docker-compose.local-rag.yml ...
+services:
+  backend:
+    image: campus-smart-backend-local-rag:latest
+    build:
+      target: local-rag
+      args:
+        TORCH_INDEX_URL: ${TORCH_INDEX_URL:-https://download.pytorch.org/whl/cpu}
+    environment:
+      MINERU_PYTHON: /opt/rag/bin/python
+      RERANK_PROVIDER: local
+      RERANK_PYTHON: /opt/rag/bin/python
+      RERANK_MODEL_PATH: /models/reranker
+    volumes:
+      - type: bind
+        source: ${RERANK_HOST_MODEL_DIR:-./.data/rag/reranker-model}
+        target: /models/reranker
+        read_only: true
+        bind:
+          create_host_path: false

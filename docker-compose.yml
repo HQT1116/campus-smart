@@ -3,8 +3,7 @@
 # 三种用法（都在仓库根目录执行）：
 #   1) 只用容器提供数据服务，后端/前端仍在宿主机跑：
 #        docker compose up -d mysql redis
-#   2) 全栈容器化（frontend + backend + mysql + redis）：
-#        docker compose up -d --build
+#   2) 全栈容器化：先构建、启动数据服务并迁移，再启动应用，见 docs/deployment.md。
 #   3) 只重建应用镜像：
 #        docker compose up -d --build backend frontend
 #
@@ -15,13 +14,20 @@
 #   MYSQL_HOST_PORT / REDIS_HOST_PORT / BACKEND_HOST_PORT / FRONTEND_HOST_PORT
 #
 # 密钥与模型配置通过仓库根目录的 .env 注入容器，不会被打进镜像。
-# 正式认证尚未实现，容器内固定 APP_ENV=development 才能使用演示身份头，
+# 正式认证尚未实现，容器内 APP_ENV=development 才能使用演示身份头，
 # 因此当前只适合本地和演示环境，详见 docs/deployment.md。
 
 name: campus-smart
 
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   mysql:
+    logging: *logging
     image: ${MYSQL_IMAGE:-mysql:8.4}
     command:
       - --character-set-server=utf8mb4
@@ -44,10 +50,11 @@ services:
       start_period: 30s
 
   redis:
+    logging: *logging
     image: ${REDIS_IMAGE:-redis:7.4-alpine}
     command: ["redis-server", "--appendonly", "yes"]
     ports:
-      - "127.0.0.1:${REDIS_HOST_PORT:-6379}:6379"
+      - "127.0.0.1:${REDIS_HOST_PORT:-6380}:6379"
     volumes:
       - redis_data:/data
     healthcheck:
@@ -57,22 +64,105 @@ services:
       retries: 30
 
   backend:
+    logging: *logging
     build:
       context: ./backend
+      target: default
+      args:
+        PYTHON_IMAGE: ${PYTHON_IMAGE:-python:3.11-slim}
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
     environment:
-      # 认证尚未实现，development 之外的取值会让所有业务接口返回 401。
-      APP_ENV: ${APP_ENV:-development}
-      # 容器之间走服务名，不要用 127.0.0.1。
-      MYSQL_URL: "mysql+asyncmy://${MYSQL_USER:-campus}:${MYSQL_PASSWORD:-campus_dev_password}@mysql:3306/${MYSQL_DATABASE:-campus_platform}?charset=utf8mb4"
+      APP_ENV: "${APP_ENV:-development}"
+      # Isolated local-demo network only. Public deployment needs verified TLS.
+      MYSQL_URL: "mysql+asyncmy://${MYSQL_USER:-campus}:${MYSQL_PASSWORD:-campus_dev_password}@mysql:3306/${MYSQL_DATABASE:-campus_platform}?charset=utf8mb4&allow_public_key_retrieval=true"
       REDIS_URL: "redis://redis:6379/0"
-      # 留空则模型不可用，聊天接口返回 LLM_NOT_CONFIGURED（503），其它接口正常。
       LLM_BASE_URL: "${LLM_BASE_URL:-}"
       LLM_API_KEY: "${LLM_API_KEY:-}"
       LLM_MODEL: "${LLM_MODEL:-}"
       LLM_CONTEXT_WINDOW: "${LLM_CONTEXT_WINDOW:-32768}"
+      LLM_EXTRA_BODY: "${LLM_EXTRA_BODY:-{}}"
+      MEMORY_TTL_SECONDS: "${MEMORY_TTL_SECONDS:-1800}"
+      MEMORY_MAX_MESSAGES: "${MEMORY_MAX_MESSAGES:-16}"
+      MEMORY_RECENT_TURNS: "${MEMORY_RECENT_TURNS:-4}"
+      CHAT_INPUT_TOKEN_BUDGET: "${CHAT_INPUT_TOKEN_BUDGET:-8192}"
+      CHAT_OUTPUT_MAX_TOKENS: "${CHAT_OUTPUT_MAX_TOKENS:-2048}"
+      CHAT_SINGLE_INPUT_MAX_TOKENS: "${CHAT_SINGLE_INPUT_MAX_TOKENS:-4000}"
+      CHAT_TOKEN_RESERVE: "${CHAT_TOKEN_RESERVE:-1024}"
+      MEMORY_SUMMARY_TRIGGER_TOKENS: "${MEMORY_SUMMARY_TRIGGER_TOKENS:-6000}"
+      MEMORY_SUMMARY_TRIGGER_MESSAGES: "${MEMORY_SUMMARY_TRIGGER_MESSAGES:-12}"
+      MEMORY_SUMMARY_MAX_TOKENS: "${MEMORY_SUMMARY_MAX_TOKENS:-512}"
+      MEMORY_SUMMARY_TIMEOUT_SECONDS: "${MEMORY_SUMMARY_TIMEOUT_SECONDS:-5}"
+      CHAT_TOTAL_TIMEOUT_SECONDS: "${CHAT_TOTAL_TIMEOUT_SECONDS:-120}"
+      RUN_LEASE_SECONDS: "${RUN_LEASE_SECONDS:-150}"
+      LLM_CONNECT_TIMEOUT_SECONDS: "${LLM_CONNECT_TIMEOUT_SECONDS:-5}"
+      LLM_READ_TIMEOUT_SECONDS: "${LLM_READ_TIMEOUT_SECONDS:-30}"
+      REDIS_CONNECT_TIMEOUT_SECONDS: "${REDIS_CONNECT_TIMEOUT_SECONDS:-1}"
+      REDIS_SOCKET_TIMEOUT_SECONDS: "${REDIS_SOCKET_TIMEOUT_SECONDS:-1}"
+      CHECKPOINT_INTERVAL_SECONDS: "${CHECKPOINT_INTERVAL_SECONDS:-1}"
+      CHECKPOINT_CHARACTERS: "${CHECKPOINT_CHARACTERS:-1024}"
+      AGENT_ENABLED: "${AGENT_ENABLED:-false}"
+      AGENT_MAX_STEPS: "${AGENT_MAX_STEPS:-3}"
+      AGENT_MAX_TOOL_CALLS: "${AGENT_MAX_TOOL_CALLS:-4}"
+      AGENT_TIMEOUT_SECONDS: "${AGENT_TIMEOUT_SECONDS:-30}"
+      TOOL_TIMEOUT_SECONDS: "${TOOL_TIMEOUT_SECONDS:-5}"
+      TOOL_RESULT_MAX_BYTES: "${TOOL_RESULT_MAX_BYTES:-12000}"
+      RAG_ENABLED: "${RAG_ENABLED:-false}"
+      RAG_KNOWLEDGE_BASE_ID: "${RAG_KNOWLEDGE_BASE_ID:-campus-public}"
+      RAG_IMPORT_ROOT: "/imports"
+      RAG_DATA_DIR: "/app/.data/rag"
+      CHROMA_PERSIST_DIR: "/app/.data/rag/chroma"
+      EMBEDDING_PROVIDER: "${EMBEDDING_PROVIDER:-openai_compatible}"
+      EMBEDDING_BASE_URL: "${EMBEDDING_BASE_URL:-}"
+      EMBEDDING_API_KEY: "${EMBEDDING_API_KEY:-}"
+      EMBEDDING_MODEL: "${EMBEDDING_MODEL:-}"
+      EMBEDDING_DIMENSIONS: "${EMBEDDING_DIMENSIONS:-1024}"
+      EMBEDDING_SEND_DIMENSIONS: "${EMBEDDING_SEND_DIMENSIONS:-false}"
+      EMBEDDING_BATCH_SIZE: "${EMBEDDING_BATCH_SIZE:-16}"
+      EMBEDDING_TIMEOUT_SECONDS: "${EMBEDDING_TIMEOUT_SECONDS:-5}"
+      RAG_CHUNK_TARGET_CHARS: "${RAG_CHUNK_TARGET_CHARS:-500}"
+      RAG_CHUNK_MAX_CHARS: "${RAG_CHUNK_MAX_CHARS:-800}"
+      RAG_CHUNK_OVERLAP_CHARS: "${RAG_CHUNK_OVERLAP_CHARS:-80}"
+      RAG_DENSE_TOP_N: "${RAG_DENSE_TOP_N:-20}"
+      RAG_TOP_K: "${RAG_TOP_K:-5}"
+      RAG_MAX_COSINE_DISTANCE: "${RAG_MAX_COSINE_DISTANCE:-}"
+      RAG_CONTEXT_MAX_TOKENS: "${RAG_CONTEXT_MAX_TOKENS:-2400}"
+      RAG_TIMEOUT_SECONDS: "${RAG_TIMEOUT_SECONDS:-12}"
+      RAG_IMPORT_TIMEOUT_SECONDS: "${RAG_IMPORT_TIMEOUT_SECONDS:-900}"
+      RAG_IMPORT_LEASE_SECONDS: "${RAG_IMPORT_LEASE_SECONDS:-960}"
+      MINERU_PYTHON: "${DOCKER_MINERU_PYTHON:-}"
+      MINERU_TIMEOUT_SECONDS: "${MINERU_TIMEOUT_SECONDS:-300}"
+      MINERU_MODEL_SOURCE: "${MINERU_MODEL_SOURCE:-modelscope}"
+      MINERU_MODEL_REVISION: "${MINERU_MODEL_REVISION:-local-v1}"
+      RAG_REWRITE_ENABLED: "${RAG_REWRITE_ENABLED:-false}"
+      RAG_REWRITE_TIMEOUT_SECONDS: "${RAG_REWRITE_TIMEOUT_SECONDS:-3}"
+      RAG_BM25_ENABLED: "${RAG_BM25_ENABLED:-false}"
+      RAG_BM25_TOP_N: "${RAG_BM25_TOP_N:-20}"
+      RAG_BM25_MIN_SCORE: "${RAG_BM25_MIN_SCORE:-1}"
+      RAG_BM25_MIN_COVERAGE: "${RAG_BM25_MIN_COVERAGE:-0.5}"
+      RAG_BM25_TIMEOUT_SECONDS: "${RAG_BM25_TIMEOUT_SECONDS:-3}"
+      RAG_RERANK_ENABLED: "${RAG_RERANK_ENABLED:-false}"
+      RAG_RERANK_TOP_N: "${RAG_RERANK_TOP_N:-30}"
+      RERANK_PROVIDER: "${DOCKER_RERANK_PROVIDER:-http}"
+      RERANK_BASE_URL: "${RERANK_BASE_URL:-}"
+      RERANK_API_KEY: "${RERANK_API_KEY:-}"
+      RERANK_MODEL: "${RERANK_MODEL:-}"
+      RERANK_PYTHON: "${DOCKER_RERANK_PYTHON:-}"
+      RERANK_MODEL_PATH: "${DOCKER_RERANK_MODEL_PATH:-}"
+      RERANK_TIMEOUT_SECONDS: "${RERANK_TIMEOUT_SECONDS:-3}"
+      RERANK_STARTUP_TIMEOUT_SECONDS: "${RERANK_STARTUP_TIMEOUT_SECONDS:-60}"
+      RAG_NEIGHBORS_ENABLED: "${RAG_NEIGHBORS_ENABLED:-false}"
+      RAG_NEIGHBOR_MAX_CHUNKS: "${RAG_NEIGHBOR_MAX_CHUNKS:-10}"
       TZ: Asia/Shanghai
     ports:
       - "127.0.0.1:${BACKEND_HOST_PORT:-8000}:8000"
+    volumes:
+      - rag_data:/app/.data/rag
+      - type: bind
+        source: ${RAG_HOST_IMPORT_DIR:-./demo/knowledge}
+        target: /imports
+        read_only: true
+        bind:
+          create_host_path: false
     depends_on:
       mysql:
         condition: service_healthy
@@ -80,8 +170,12 @@ services:
         condition: service_healthy
 
   frontend:
+    logging: *logging
     build:
       context: ./frontend
+      args:
+        NODE_IMAGE: ${NODE_IMAGE:-node:20-alpine}
+        NGINX_IMAGE: ${NGINX_IMAGE:-nginx:1.27-alpine}
     ports:
       - "127.0.0.1:${FRONTEND_HOST_PORT:-8080}:80"
     depends_on:
@@ -91,3 +185,4 @@ services:
 volumes:
   mysql_data:
   redis_data:
+  rag_data:

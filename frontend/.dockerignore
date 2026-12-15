@@ -2,3 +2,7 @@ node_modules
 .npm-cache
 dist
 .pytest_cache
+.env
+.env.*
+!.env.example
+**/__pycache__

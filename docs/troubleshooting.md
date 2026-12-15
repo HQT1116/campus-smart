@@ -1,6 +1,6 @@
 # 疑难问题记录
 
-更新日期：2026-12-08。本文记录开发过程中排查成本较高的问题，每条包含现象、排查过程、根本原因、解决方案和预防措施，方便后续复用。
+更新日期：2026-12-15。本文记录开发过程中排查成本较高的问题，每条包含现象、排查过程、根本原因、解决方案和预防措施，方便后续复用。
 
 ## 记录规范
 
@@ -44,7 +44,7 @@
 - 启动后端时加 `-s`，让解释器忽略用户级 `site-packages`，只用 campus-smart 环境内的包：
 
   ```powershell
-  & 'D:/condaenv/campus-smart/python.exe' -s -m uvicorn app.main:app --reload
+  & 'D:/condaenv/campus-smart/python.exe' -s -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000
   ```
 
 - 等价做法是设置环境变量 `PYTHONNOUSERSITE=1`。
@@ -63,3 +63,48 @@
 
 - 适配器不要无差别吞异常，至少保留底层 `error_type` 和 `error_message` 用于定位，对外仍返回稳定的业务错误码。
 - 不建议直接删整个用户 `site-packages`，里面可能有其它项目的依赖，按冲突包逐个处理即可。
+
+## 2. Windows 重排器启动失败，页面提示 JSON 解析错误
+
+出现时间：2026-12-15。影响范围：Windows 源码启动、本地重排、前端所有 JSON API 请求。
+
+### 现象与排查
+
+- 后端 lifespan 在 LocalReranker.start → asyncio.create_subprocess_exec 抛出 NotImplementedError，显示 Application startup failed。
+- Vite 输出 /api/v1/health 的 ECONNREFUSED；点击新建会话或发送消息显示 Failed to execute 'json' on 'Response': Unexpected end of JSON input。
+- 实际请求前端代理的健康地址，得到 HTTP 500、text/plain、0 字节正文；后端 8000 未监听。前端 checked() 未检查响应就直接 response.json()，因此最终显示解析异常。
+
+### 根本原因
+
+本机 Windows/Python 3.11 的 Uvicorn 0.55.0 在 --reload 模式使用 SelectorEventLoop，不支持 asyncio 异步子进程；LocalReranker 原先未将该异常转成受控的 RERANK_UNAVAILABLE，导致应用启动退出。单进程、不带 --reload 时使用 ProactorEventLoop，可正常启动重排子进程。模型供应商认证错误与本问题独立。
+
+### 解决方案与预防
+
+在原后端终端按 Ctrl+C 停止旧重载进程，再从仓库根目录运行：
+
+~~~powershell
+& 'D:/condaenv/campus-smart/python.exe' -s -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000
+~~~
+
+Windows 使用本地重排时不加 --reload 或多 worker；修改代码后手动重启。等待 Application startup complete 和监听日志后，检查 http://127.0.0.1:8000/api/v1/health，再刷新前端。旧重载进程可能仅绑定端口而未提供服务，不能只依据进程存在判断启动成功。
+
+LocalReranker 现在将不支持子进程的循环转为 RERANK_UNAVAILABLE 并给出启动模式日志，应用按已有规则继续运行、检索标记 rerank_unavailable；完整重排功能仍需正确启动模式。前端把空响应、HTML、截断 JSON 和非法响应结构转为安全的 ApiError；合法后端错误保留原 code/message/details，不输出原始响应正文，不自动重放 POST。
+
+### 修复验证
+
+- 后端一项新增测试先复现 NotImplementedError，前端三项新增测试先复现空/无效响应，修复后通过。
+- Windows 针对后端测试 24 passed；Linux 镜像只读挂载最新源码执行后端全量 268 passed、2 skipped、7 项既有告警，59.73 秒。两个专用外部依赖测试本轮未配置；此前交付隔离栈已有通过记录。
+- 前端全量 23 passed；TypeScript/生产构建通过，7.19 秒，保留既有大包提示。
+- Windows 真实本地重排使用 ProactorEventLoop，加载并完成两条中文句对评分，相关资料优先，含启动 8.77 秒。临时服务在隔离端口 18018 成功启动，健康 200；数据库/Redis 连接在临时进程内清空，未修改 .env、业务数据或现有索引，验证进程已停止。
+- 用户当前 8000 健康接口、经 5173 代理健康接口及两条路径的会话列表只读请求均恢复 200、合法 JSON。未发送真实模型请求或新增会话/预约/账单。
+
+验证命令：
+
+~~~powershell
+& 'D:/condaenv/campus-smart/python.exe' -s -m pytest backend/tests/test_rerank_process.py backend/tests/test_retrieval_adapters.py backend/tests/test_app.py -q --basetemp .data/test-tmp/windows-startup-green --tb=short
+$startupBackendPath = (Resolve-Path backend).Path
+docker run --rm -v "${startupBackendPath}:/workspace/backend:ro" -w /workspace -e PYTHONPATH=/workspace/backend campus-smart-backend:latest python -m pytest /workspace/backend/tests -q --basetemp /tmp/startup-fix-tests -p no:cacheprovider --tb=short
+npm --prefix frontend test
+npm --prefix frontend run build
+git diff --check
+~~~

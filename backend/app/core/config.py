@@ -3,7 +3,7 @@ from typing import Literal
 import hashlib
 import json
 import math
-from pydantic import Field, SecretStr, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -90,6 +90,11 @@ class Settings(BaseSettings):
     rerank_startup_timeout_seconds: float = Field(default=60, gt=0, le=120)
     rag_neighbors_enabled: bool = False
     rag_neighbor_max_chunks: int = Field(default=10, ge=1, le=10)
+
+    @field_validator('rag_max_cosine_distance', mode='before')
+    @classmethod
+    def optional_distance(cls, value):
+        return None if value == '' else value
 
     @model_validator(mode="after")
     def validate_limits(self):

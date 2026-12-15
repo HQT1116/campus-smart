@@ -1,115 +1,172 @@
-# 部署与运行方式
+# 部署与运行交接
 
-本文说明本地开发、Docker 全栈运行和未来上线的差异。结论先说：**把代码上传 GitHub 和是否使用 Docker 没有关系**，仓库里放不放 Docker 文件都不影响别人克隆代码；Docker 解决的是“换一台机器怎么把服务跑起来”的问题。
+更新日期：2026-12-15。设计边界见 [交付设计](design/delivery.md)，实测证据见 [交付实施记录](implementation-delivery.md)。Docker 用于可选的交付复现，日常开发继续按 README 使用现有 Python、Node、本机 MySQL 和已有 Redis。
 
-## 三种运行方式
+Windows 源码开发启用本地重排时，使用 README 的单进程启动命令，不加 --reload；事件循环不支持子进程会使重排不可用，详见 [排障记录](troubleshooting.md)。Docker Linux 运行方式不受这一 Windows 启动限制影响。
 
-| 方式 | 适用场景 | 命令 | 说明 |
+## 1. 运行方式与配置
+
+| 方式 | 应用 | MySQL / Redis | 配置 |
 | --- | --- | --- | --- |
-| 源码运行 | 日常开发、调试后端或前端 | 见 README 第 3～6 节 | MySQL、Redis 用本机或虚拟机里的已有实例，后端和前端都在宿主机跑 |
-| 数据服务容器化 | 本机没有 MySQL/Redis，或想隔离数据 | `docker compose up -d mysql redis` | 只起数据库和缓存，应用仍在宿主机跑 |
-| 全栈容器化 | 演示、交付、换机器复现 | `docker compose up -d --build` | frontend + backend + mysql + redis 都在容器里 |
+| 源码开发 | 宿主机 Python / Node | 本机、虚拟机或已有容器 | 根目录 .env，见 README |
+| 数据服务容器化 | 宿主机 Python / Node | Compose mysql / redis | .env 连接宿主机映射端口 |
+| 全栈演示 | Compose backend / frontend | Compose 内网服务名 | .env → Compose 显式 environment 映射 |
+| 隔离验收 | 全栈 + HTTP 供应商替身 | 独立项目、空卷、*_test 库 | scripts/delivery/acceptance.env，不读取业务 .env |
+| 真实在线功能验收 | 宿主单进程后端，HTTP/SSE 调用 | 随机测试 MySQL/Redis 容器、独立 Chroma | scripts/online/run.py，读取真实模型配置，会产生费用 |
 
-## 全栈 Docker 启动
+前置条件：Docker 引擎可连接，Compose 支持长格式 bind 的 create_host_path；本次环境为 Docker 29.10.1 / Compose 5.8.1。首次构建需要网络及足够磁盘。镜像不含 .env、宿主机数据或模型权重。backend 使用非 root 用户 10001。默认镜像安装 requirements.txt 并使用 requirements-linux.lock.txt 固定已验收的 Python 3.11/Linux 依赖版本；源码环境继续使用 requirements.txt，前端使用 package-lock.json。锁文件不承诺不同 CPU 架构、基础镜像 tag 或原生模型权重逐字节相同。
 
-前置条件：安装 Docker Desktop，并确认 `docker version` 能连上引擎。首次构建需要联网拉取 `python:3.11-slim`、`node:20-alpine`、`nginx:1.27-alpine` 等基础镜像。
+新环境先复制配置（已有 .env 时不要覆盖）：
 
-```powershell
-cd "D:\study file\实习文件\校园智能服务平台"
-Copy-Item .env.example .env     # 已存在则跳过，至少填好 LLM_* 三个字段
-docker compose up -d --build
+~~~powershell
+Copy-Item .env.example .env
+~~~
+
+填写 LLM_*；需要校园服务对话时设置 AGENT_ENABLED=true。RAG_ENABLED=true 还需要独立 EMBEDDING_* 和显式 RAG_MAX_COSINE_DISTANCE。使用已有功能冒烟阈值时记录其来源；正式质量校准仍后置。开启重排必须配置可达的 HTTP 服务或选择第 4 节本地模型方案。Linux 容器不能使用 Windows 解释器路径。
+
+默认端口均只绑定 127.0.0.1：
+
+| 覆盖变量 | 默认端口 | 用途 |
+| --- | --- | --- |
+| MYSQL_HOST_PORT | 3307 | 避开本机 MySQL 3306 |
+| REDIS_HOST_PORT | 6380 | 避开已有 Redis 6379 |
+| BACKEND_HOST_PORT | 8000 | API、OpenAPI |
+| FRONTEND_HOST_PORT | 8080 | nginx 前端及 /api 代理 |
+
+源码连接 Compose 数据服务时使用 127.0.0.1:3307 / :6380。全栈容器固定连接 mysql:3306 / redis:6379，忽略宿主机 MYSQL_URL、REDIS_URL。账号由 MYSQL_DATABASE / MYSQL_USER / MYSQL_PASSWORD / MYSQL_ROOT_PASSWORD 配置；连接串中的账号密码需采用 URL 可安全表示的字符。已有卷不会因修改变量自动重建账号。
+
+Compose 显式映射聊天预算、摘要、超时、Agent、Embedding、RAG、改写、BM25 和重排参数。RAG_MAX_COSINE_DISTANCE 未填时传空字符串并归一为 None；启用 RAG 会拒绝启动。LLM_EXTRA_BODY 使用 JSON 对象。结构检查使用 config -q，完整配置可能包含密钥，不要公开输出。
+
+## 2. 首次构建、迁移和启动
+
+每一步成功后再继续：
+
+~~~powershell
+docker compose config -q
+docker compose build backend frontend
+docker compose up -d --wait mysql redis
+docker compose run --rm --no-deps backend python -m alembic -c alembic.ini upgrade head
+docker compose run --rm --no-deps backend python -m alembic -c alembic.ini current
+docker compose up -d --wait backend frontend
 docker compose ps
-```
+~~~
 
-启动后：
+迁移版本应包含 0004_business。应用不会自动建表；首次导入资料也必须在迁移之后。健康接口只检查存活，数据库、模型和检索可用性需要通过真实场景验证。
 
 - 前端：<http://127.0.0.1:8080>
-- 后端 API 文档：<http://127.0.0.1:8000/docs>
-- 健康检查：<http://127.0.0.1:8000/api/v1/health>
+- API 文档：<http://127.0.0.1:8000/docs>
+- 经 nginx 的 API：<http://127.0.0.1:8080/api/v1/health>
 
-### 首次启动必须先执行迁移
+受限网络可覆盖基础镜像地址；本次 Docker Hub 超时，使用官方公共镜像 ECR 副本继续构建：
 
-后端启动时不会自动建表，也不会 `create_all`。第一次全栈启动后，用一次性容器执行 Alembic：
+~~~powershell
+$env:PYTHON_IMAGE='public.ecr.aws/docker/library/python:3.11-slim'
+$env:NODE_IMAGE='public.ecr.aws/docker/library/node:20-alpine'
+$env:NGINX_IMAGE='public.ecr.aws/docker/library/nginx:1.27-alpine'
+$env:MYSQL_IMAGE='public.ecr.aws/docker/library/mysql:8.4'
+$env:REDIS_IMAGE='public.ecr.aws/docker/library/redis:7.4-alpine'
+~~~
 
-```powershell
-docker compose run --rm backend python -m alembic -c alembic.ini upgrade head
-```
+这些变量只影响本终端后续 Compose 命令，不修改 Docker 全局网络配置。pip 下载过慢时可显式设置 PIP_INDEX_URL（默认 https://pypi.org/simple）；本次重建使用 https://pypi.tuna.tsinghua.edu.cn/simple。
 
-`backend` 镜像里已经包含 `alembic.ini` 和 `migrations/`，容器内的 `MYSQL_URL` 指向 `mysql:3306`，所以这条命令不需要额外参数。跳过这一步时接口会返回 `DATABASE_UNAVAILABLE`，日志里会出现缺少数据表的告警。
+本地 Compose 的 MySQL URL 显式设置 allow_public_key_retrieval=true，配合 cryptography 完成 MySQL 8 caching_sha2_password 认证；该设置只用于隔离演示网络。asyncmy 0.3 默认拒绝在未配置 TLS 的连接上获取公钥。源码开发连接遵循本机数据库配置；公开部署需配置验证服务器身份的 TLS 或固定服务器公钥。
 
-### 常用运维命令
+## 3. RAG 数据与资料导入
 
-```powershell
-docker compose ps                      # 查看状态和健康检查结果
-docker compose logs -f backend         # 跟踪后端日志
-docker compose up -d --build backend frontend   # 只重建应用
-docker compose restart backend
-docker compose down                    # 停止并保留数据卷
-docker compose down -v                 # 停止并删除数据卷（会清空数据）
-```
-
-## 配置怎么进容器
-
-- 镜像里**不包含** `.env`。`backend/.dockerignore` 和 `frontend/.dockerignore` 都会排除 `.env`。
-- `docker compose` 会自动读取仓库根目录的 `.env` 做变量插值，`LLM_BASE_URL`、`LLM_API_KEY`、`LLM_MODEL` 等通过 `environment:` 传给 backend 容器。
-- 容器内连接数据库一律使用服务名：`mysql:3306`、`redis:6379`。写成 `127.0.0.1` 会指向容器自己。
-- `.env.example` 里的 `MYSQL_URL`、`REDIS_URL` 是给源码运行方式用的；全栈容器的连接串由 compose 生成，不受这两行影响。
-
-可用的覆盖变量：
-
-| 变量 | 默认值 | 作用 |
+| 数据 | 容器路径 | 保存方式 |
 | --- | --- | --- |
-| `MYSQL_HOST_PORT` | `3307` | 容器 MySQL 映射到宿主机的端口 |
-| `REDIS_HOST_PORT` | `6379` | 容器 Redis 映射到宿主机的端口 |
-| `BACKEND_HOST_PORT` | `8000` | 后端映射端口 |
-| `FRONTEND_HOST_PORT` | `8080` | 前端映射端口 |
-| `MYSQL_DATABASE` / `MYSQL_USER` / `MYSQL_PASSWORD` / `MYSQL_ROOT_PASSWORD` | 见 compose | 容器 MySQL 的库名和账号 |
-| `MYSQL_IMAGE` / `REDIS_IMAGE` | `mysql:8.4` / `redis:7.4-alpine` | 本地已有其它 tag 时覆盖 |
+| MySQL 事实数据 | /var/lib/mysql | mysql_data 命名卷 |
+| Redis AOF / 缓存 | /data | redis_data 命名卷 |
+| 原件、版本正文、Chroma、解析缓存 | /app/.data/rag | rag_data 命名卷 |
+| 待导入资料 | /imports | RAG_HOST_IMPORT_DIR 只读目录 |
+| 可选重排权重 | /models/reranker | 第 4 节只读挂载 |
 
-四个端口都只绑定 `127.0.0.1`，同一局域网的其他机器访问不到。
+默认输入目录为 demo/knowledge，两份资料均为虚构校园规则。RAG_HOST_IMPORT_DIR 可指向自己的目录，目录必须存在。容器固定 RAG_IMPORT_ROOT=/imports、RAG_DATA_DIR=/app/.data/rag、CHROMA_PERSIST_DIR=/app/.data/rag/chroma，避免沿用宿主机路径。
 
-## 数据持久化
+Chroma 本地模式下，离线维护前停止 backend，完成后再启动。首次可在启动应用前导入：
 
-- `campus-smart_mysql_data`：MySQL 数据目录。
-- `campus-smart_redis_data`：Redis AOF 文件。Redis 只缓存近期上下文，丢失后可由 MySQL 重建。
-- Chroma 已在本地 RAG 3A 使用，代码默认持久化目录是 `.data/rag/chroma`。当前 `docker-compose.yml` 未挂载该目录、也未注入 `EMBEDDING_*`/`RAG_*` 配置，因此容器内 RAG 尚不可用；要做全栈 RAG 需补数据卷和这些环境变量。
+~~~powershell
+docker compose stop backend
+docker compose run --rm --no-deps backend python -m app.cli.knowledge import --file /imports/venue-policy.md --source-key demo/venue-policy --title '校园体育场馆演示规则'
+docker compose run --rm --no-deps backend python -m app.cli.knowledge import --file /imports/library-policy.md --source-key demo/library-policy --title '校园图书馆演示规则'
+docker compose run --rm --no-deps backend python -m app.cli.knowledge status --source-key demo/venue-policy
+docker compose up -d --wait backend frontend
+~~~
 
-## SSE 与反向代理
+import/rebuild/disable/recover 的语义见 [RAG 实施记录](implementation-rag.md)。更换 Embedding 模型、维度或端点会改变 profile，需要按知识库重建流程处理，不能只修改参数复用旧索引。
 
-聊天接口 `/api/v1/chat/stream` 是 SSE。前端容器里的 nginx 对这个路径单独设置：
+## 4. 可选本地 PDF / 重排环境
 
-- `proxy_buffering off`、`proxy_cache off`：否则 nginx 会攒够缓冲才下发，流式效果消失。
-- `proxy_read_timeout 300s`：比 `CHAT_TOTAL_TIMEOUT_SECONDS`（默认 120 秒）宽裕。
-- `resolver 127.0.0.11` + 变量形式的 `proxy_pass`：容器重建换 IP 后 nginx 能重新解析 `backend`，不会一直 502。
+默认镜像支持文本资料、Chroma、在线 Embedding 与 HTTP 重排。添加 docker-compose.local-rag.yml 后构建 local-rag target，在 /opt/rag 独立虚拟环境安装 MinerU 3.4.5、Transformers 4.57.6 和 CPU PyTorch。Web 环境保持独立。这一镜像较大，构建及模型下载时间取决于网络。
 
-自己加一层网关时，同样要关闭缓冲并放宽读超时，否则会出现“回答一次性蹦出来”或“流被截断”。
+先把 BAAI/bge-reranker-base 权重完整放入 RERANK_HOST_MODEL_DIR（默认 .data/rag/reranker-model），包含 safetensors、tokenizer 和 config；目录必须存在。下载步骤见 RAG 实施记录。设置 RAG_RERANK_ENABLED=true；overlay 覆盖 provider 和解释器路径。
 
-## 上线前必须处理的事
+以下每条命令都需带同一组 -f：
 
-当前实现只适合本地和演示环境，公开部署前至少要做到：
+~~~powershell
+docker compose -f docker-compose.yml -f docker-compose.local-rag.yml build backend
+docker compose -f docker-compose.yml -f docker-compose.local-rag.yml stop backend
+docker compose -f docker-compose.yml -f docker-compose.local-rag.yml run --rm --no-deps -e MINERU_TOOLS_CONFIG_JSON=/app/.data/rag/mineru-config.json -e MODELSCOPE_CACHE=/app/.data/rag/model-cache -e HF_HOME=/app/.data/rag/huggingface-cache backend /opt/rag/bin/python -m mineru.cli.models_download --source modelscope --model_type pipeline
+docker compose -f docker-compose.yml -f docker-compose.local-rag.yml run --rm --no-deps backend python -m app.cli.knowledge import --file /imports/policy.pdf --source-key demo/pdf-policy --title '校园规则 PDF'
+docker compose -f docker-compose.yml -f docker-compose.local-rag.yml up -d --wait backend frontend
+~~~
 
-1. **统一认证**。现在非 `development` 环境下所有业务接口因为没有认证直接返回 401，前端靠 `X-Demo-User-Id` 传演示身份。上线前需要接入真实登录，把用户身份改成从服务端会话或令牌里取。
-2. **密钥管理**。`.env` 只用于本地。生产环境用平台注入的环境变量或密钥管理服务，不要把密钥写进镜像层，也不要写进 Git。
-3. **迁移流程**。保持用一次性容器或部署步骤执行 `alembic upgrade head`，不要改成应用启动时自动建表，避免多副本同时改结构。
-4. **数据库账号**。给应用建独立的最小权限账号，不要用 root；MySQL 使用 `utf8mb4` 和 `utf8mb4_unicode_ci`。
-5. **对外暴露方式**。容器端口现在只绑 `127.0.0.1`。对外服务需要用既有的反向代理或负载均衡，并在那一层终止 TLS。
-6. **资源与日志**。给容器设 `mem_limit`、日志轮转（`logging.options.max-size` / `max-file`），并确认日志不含密钥和完整提示词。
-7. **镜像体积**。`backend/requirements.txt` 里包含 pytest 等测试依赖，生产镜像可以拆成 `requirements.txt` + `requirements-dev.txt` 以减小体积。
-8. **模型可用性**。`LLM_BASE_URL`/`LLM_API_KEY`/`LLM_MODEL` 任一为空时模型不可用，聊天接口返回 `LLM_NOT_CONFIGURED`（503），其它接口正常。
+不要直接复制 Windows 的 mineru-config.json：模型目录必须是容器内路径。重排超时或初始化失败时记录降级，检查日志和 retrieval_result.degraded_steps。TORCH_INDEX_URL 可显式选择可达的 CPU wheel 仓库，默认 https://download.pytorch.org/whl/cpu；不关闭 TLS 校验。可选镜像的实际验证范围见实施记录。
 
-## 关于把项目上传 GitHub
+## 5. 可重复交付验收
 
-- 需要提交：源码、`docker-compose.yml`、`backend/Dockerfile`、`frontend/Dockerfile`、`frontend/nginx.conf`、`.env.example`、`docs/`。
-- 不要提交：`.env`、`.data/`、`frontend/node_modules/`、`frontend/dist/`、`__pycache__/`。这些已经在 `.gitignore` 里。
-- 别人克隆后有一条最短路径：`Copy-Item .env.example .env` → 填 `LLM_*` → `docker compose up -d --build` → 执行一次迁移。这个体验是 Docker 带来的主要收益。
+脚本仅使用 Python 标准库调度 Docker，应用在镜像内运行。选择随机 campus-delivery-* 项目，端口 13317/16389/18017/18087、专用 *_test 库、独立卷和假密钥；不读取业务 .env，不调用付费供应商。
 
-## 常见问题
+~~~powershell
+python -s scripts/delivery/run.py
+# 受限网络使用可达的官方公共副本：
+python -s scripts/delivery/run.py --registry-prefix public.ecr.aws/docker/library/
+# 已构建默认镜像时：
+python -s scripts/delivery/run.py --skip-build --registry-prefix public.ecr.aws/docker/library/
+~~~
 
-- **`docker compose up` 报端口被占用**：本机 MySQL 已用 3306、已有 Redis 已用 6379 时会冲突。只起需要的服务（`docker compose up -d mysql`），或改 `MYSQL_HOST_PORT`、`REDIS_HOST_PORT`。
-- **Windows 上 `docker` 命令报 `permission denied ... docker_engine`**：Docker Desktop 没启动或当前用户不在 `docker-users` 组，先把 Docker Desktop 起来。
-- **前端能打开但接口 502**：backend 还没健康。看 `docker compose ps` 里 backend 的状态，再看 `docker compose logs backend`。
-- **接口返回 `DATABASE_UNAVAILABLE`**：没执行迁移，或容器 MySQL 还没就绪。
-- **聊天返回 `LLM_NOT_CONFIGURED`**：`.env` 里 `LLM_*` 没填全，改完执行 `docker compose up -d backend` 重新注入环境变量。
-- **首次构建很慢**：`pip install` 和 `npm ci` 都要联网下载，第一次几分钟属正常，之后有构建缓存会快很多。
-- **`pip install` 阶段编译失败（例如 `asyncmy`）**：多数情况是取不到预编译 wheel，把 `backend/Dockerfile` 的基础镜像换成 `python:3.11`，或在安装前加一行 `RUN apt-get update && apt-get install -y --no-install-recommends gcc g++`。
-- **需要清理构建缓存重来**：`docker compose build --no-cache backend frontend`。
+覆盖空库迁移与重复迁移、文本发布、真实 MySQL/Redis/Chroma、nginx SSE、RAG 来源/改写/混合检索/重排、Agent 多轮预览、明确确认、幂等、资源权限、错误返回、应用重建与数据服务重启后的恢复。现有 MySQL 行锁和 Redis 原子版本/TTL 测试也在隔离栈执行。
+
+默认结束后删除本次生成的容器、网络和卷，保留 .data/delivery/<project>/result.json 和 compose.log。--keep 用于排障并保留独立栈，报告记录项目名；之后使用相同配置和 -p <project> 清理。端口占用时不停止无关开发服务。
+
+交付脚本中的 HTTP 替身仅验证连通性和协议。真实供应商 function calling、自然语言抽取、在线改写及实际回复已在独立在线验收通过 9 组场景，复现见 [在线脚本](../scripts/online/README.md)，证据见 [在线记录](implementation-online.md)。正式 Recall/MRR、答案评分和门槛优化仍后置。
+
+## 6. 升级、停止与备份恢复
+
+升级顺序：备份 → 停止应用 → 构建 → 一次性迁移 → 启动验证。迁移失败保留备份和日志，不盲目降级数据库或反复写入。前端恢复不会重放业务确认。
+
+~~~powershell
+docker compose logs --tail 100 backend
+docker compose stop frontend backend
+docker compose build backend frontend
+docker compose run --rm --no-deps backend python -m alembic -c alembic.ini upgrade head
+docker compose up -d --wait backend frontend
+docker compose down
+~~~
+
+down 保留命名卷；down --volumes 清空该项目数据。交接同时记录 project、镜像版本、配置来源和三个卷名。不要使用未指定项目的清理命令处理其他项目数据。
+
+一致性备份需停止所有写入者，包括 Web 和离线导入任务。保存同一时点 MySQL 备份及完整 rag_data 卷（版本正文、原件和索引）。Redis 可由 MySQL 重建。密码通过环境注入，不写入命令行或版本库。可使用 Docker Desktop 卷导出或既有备份工具，恢复前在独立项目验证。
+
+恢复顺序：启动独立数据服务 → 导入 SQL 与对应 RAG 卷，核对 UID 10001 权限 → 检查 Alembic 版本 → 使用相同模型/profile 启动 → 验证历史、来源正文、实时检索、本人业务和幂等结果。检索命中但来源正文缺失不算恢复成功。
+
+## 7. 故障排查与公开部署边界
+
+| 现象 | 检查 |
+| --- | --- |
+| 镜像拉取超时 | Docker 网络及基础镜像覆盖变量 |
+| 端口冲突 | 修改 *_HOST_PORT；已有 Redis 常用 6379，Compose 默认 6380 |
+| DATABASE_UNAVAILABLE | MySQL 健康、容器服务名、迁移版本 |
+| 健康 200 但业务不可用 | /health 仅存活；验证真实 API 与依赖 |
+| 502 | backend 健康、日志、nginx 解析和连接 |
+| 回答一次性出现 | SSE 代理关闭 buffering/cache，外层代理同样配置 |
+| LLM_NOT_CONFIGURED / MODEL_AUTH_ERROR | 配置及供应商认证；修改后 up -d backend 重新注入，不输出密钥 |
+| RAG 配置验证失败 | Embedding、显式阈值、预算、重排端点 |
+| EMBEDDING_PROFILE_MISMATCH | 端点/模型/维度改变，按知识库重建流程处理 |
+| PDF_PARSER_NOT_CONFIGURED | 可选 local-rag 镜像或源码独立 MinerU 环境 |
+| rerank_unavailable | 模型目录、解释器、初始化和超时，检查降级标志 |
+| RAG 卷不可写 | named volume 与 UID 10001，不以 root 日常启动 |
+
+日志按 10 MiB × 3 轮转。nginx 对 SSE 关闭缓冲，读写超时 300 秒；增大聊天总超时需同步代理。
+
+当前使用演示身份，仅适合本地演示。公开部署前接入正式登录、服务端身份、TLS、最小权限数据库账号、生产密钥和资源限制。APP_ENV 非 development 会拒绝演示身份。本阶段不代表公网生产部署完成。

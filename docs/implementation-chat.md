@@ -1,12 +1,12 @@
 # 聊天模块实施记录
 
-依据：[聊天与记忆设计](design/chat-and-memory.md)。2026-12-07 完成核心实现及设计一致性修正；用户已填写本地配置，真实依赖联调仍待验收。运行方式为本地 Conda 后端、本地 Node.js 前端、本机 MySQL 与已有 Docker Redis。
+依据：[聊天与记忆设计](design/chat-and-memory.md)。2026-12-07 完成核心实现；截至 2026-12-15，专用 MySQL/Redis 测试、真实在线聊天/RAG/工具及业务功能联调已通过，分别见 [交付记录](implementation-delivery.md) 与 [在线记录](implementation-online.md)。本轮在线验收未触发长对话摘要，摘要保留离线测试边界。日常运行使用本地 Conda/Node、本机 MySQL 与已有 Redis。
 
-> 后续更新：本文件记录 2026-12-07 的聊天与记忆轮次，属历史记录。其后 RAG 3A 已实现（本文中的“未实现 RAG”等描述已过期），请以 [RAG 实施记录](implementation-rag.md) 和 [ROADMAP](ROADMAP.md) 的当前状态为准。
+> 文档边界：以下各节记录 2026-12-07 的历史交付，不是整个首版的当前范围。其后 RAG 3A/3B/3C、受控工具、SQL 业务及交付主线已完成；当前进度见 [ROADMAP](ROADMAP.md)，下一模块为意图识别与自动路由，见 [HANDOFF](HANDOFF.md)。
 
 ## 交付范围
 
-首版只做通用问答与三级记忆，不包含复杂多 Agent、RAG 检索、工具执行、跨会话长期记忆和用户画像。
+当时聊天阶段交付通用问答、MySQL 历史、Redis 近期缓存与 MySQL 会话滚动摘要；未实现跨会话情景记忆和用户画像，不能称为完整三级记忆。RAG 与工具由后续阶段补齐。
 
 - 通用模型流式问答（SSE）
 - 会话、消息、运行的持久化，MySQL 为事实来源
@@ -77,7 +77,7 @@ npm run build
 
 后端测试使用独立 SQLite 和可注入的模型/缓存替身，不连接用户的 MySQL、Redis 或付费模型。
 
-## 已知限制与后续
+## 2026-12-07 当时限制与后续（历史）
 
 - 本轮未连接真实 MySQL、Redis 和模型；启动不执行迁移、不自动建表，迁移需单独运行。
 - token 使用保守估算，模型专用 tokenizer 与聚合监控留待后续。

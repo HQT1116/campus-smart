@@ -38,7 +38,7 @@
 ## 配置和提交
 
 - 密钥只放在 `.env`，提交 `.env.example`，不得提交真实密钥。
-- 开发环境使用本机已安装的 MySQL 和虚拟机中已可用的 Redis，通过环境变量配置连接；Docker Compose 仅作为可选替代方式，不作为开发前提。Chroma 默认使用本地持久化目录。
+- 开发环境使用本机已安装的 MySQL 和已有、可从后端访问的 Redis，通过环境变量配置连接。当前工作区 Redis 来自已有 Docker 容器；虚拟机 Redis 也可作为替代，位置以 REDIS_URL 为准。整套 Docker Compose 仅作为可选替代方式，不作为开发前提。Chroma 默认使用本地持久化目录。
 - 提交信息使用简短动词开头，例如 `feat: add venue reservation preview`。
 - 每次变更说明影响范围、验证命令和已知限制。
 

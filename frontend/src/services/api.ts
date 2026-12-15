@@ -35,8 +35,22 @@ export function toolActivity(event:Record<string,unknown>): ToolActivity {
 }
 
 async function checked(response: Response) {
-  const body = await response.json()
-  if (!response.ok || body.error) throw new ApiError(body.error?.message ?? '服务请求失败', body.error?.code ?? 'HTTP_ERROR', body.error?.details)
+  const invalid = () => new ApiError(
+    response.ok ? '服务响应格式无效，请稍后重试。' : '服务暂时不可用，请确认后端已启动后重试。',
+    response.ok ? 'INVALID_RESPONSE' : 'HTTP_ERROR',
+  )
+  let body
+  try { body = await response.json() }
+  catch (cause) {
+    if (cause instanceof Error && cause.name === 'AbortError') throw cause
+    throw invalid()
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw invalid()
+  if (body.error != null) {
+    if (typeof body.error !== 'object' || typeof body.error.message !== 'string' || typeof body.error.code !== 'string') throw invalid()
+    throw new ApiError(body.error.message, body.error.code, body.error.details)
+  }
+  if (!response.ok || !Object.hasOwn(body, 'data')) throw invalid()
   return body.data
 }
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {

@@ -2,7 +2,7 @@
 
 后续状态（阶段 5）：运行时已切换 SQLBusinessAdapter，新增 list_reservations/preview_reservation/preview_bill 和独立 HTTP 用户确认。最新说明见 [业务实施记录](implementation-business.md)；本文以下内存与三个工具说明为阶段 4 历史记录。
 
-更新日期：2026-12-15。阶段 4 代码、全量回归和独立功能冒烟已通过；真实供应商 function calling 待在线认证恢复后验收。设计见 [Agent 编排设计](design/agent-orchestration.md)。正式质量测评继续后置。
+更新日期：2026-12-15。阶段 4/5 工具已落地，真实供应商查询/预览 function calling 与确认后查询通过；当前共有六个工具，运行时使用 SQLBusinessAdapter，confirm_* 不注册。证据见 [在线记录](implementation-online.md)，设计见 [Agent 编排设计](design/agent-orchestration.md)。下文保留阶段 4 的三个内存只读工具历史，正式质量测评继续后置。
 
 ## 本轮功能
 
@@ -41,6 +41,8 @@ tool_start/tool_result 共用 tool_call_id/tool_name/status/elapsed_ms/error_cod
 
 ## 验证与限制
 
+2026-12-15 后续真实在线验收：真实 list_venues/check_availability/list_bills/list_reservations 及预约/账单预览决策通过；最终文本内部标记泄漏已修复并完成跨增量失败回归，用户充值后的 9 组在线场景、15 次响应及内容核对通过。见 [在线实施记录](implementation-online.md)。以下替身结果及 MODEL_AUTH_ERROR 是原阶段历史记录。
+
 测试使用真实 SQL/业务服务/权限与审计，模型使用 HTTP 替身，无付费 API 请求。已覆盖正常路径、参数错误、权限错误、外部依赖失败、超时/取消、审计不可用、越界结果、执行预算、协议解析、SSE 及历史恢复。SQLite 升降级和 MySQL 离线 DDL 使用既有迁移测试；真实 MySQL 本机迁移单独验证。
 
 复查补充两个先失败后修复的边界：聊天跨任务消费流式回答时总截止时间仍有效；历史/快照读取审计复用同一 SQL 会话，在仅一个连接的池中可完成。外部适配器即使使用已知错误代码，也只能得到固定安全文案，不回显其原始异常信息。
@@ -55,6 +57,6 @@ tool_start/tool_result 共用 tool_call_id/tool_name/status/elapsed_ms/error_cod
 
 本机 .env 已追加上述 6 项配置，原字节前缀和已有密钥/连接保留。配置读取、AGENT_ENABLED=true 和真实 MySQL 表结构检查通过；重启后端生效。
 
-最终验证：后端 243 passed、3 skipped、7 warnings，365.58 秒；前端 15 passed，TypeScript 检查及生产构建成功，Vite 5.75 秒。跳过的是专用真实 MySQL/Redis 两项及 Windows 符号链接权限一项；warning 为非法 Embedding 测试的一条序列化提示和 Chroma 六条旧配置提示。前端保留既有大 bundle 提示。git diff --check 通过。现有在线 LLM 在 3C 的认证验证返回 MODEL_AUTH_ERROR；本轮未改变凭据或重试在线调用，尚不能声称真实供应商工具调用已验收。最终回答的事实忠实性仍依赖模型提示词约束，功能回归不代替质量测评。usage 沿用最终文本生成计数，暂不合并额外决策调用的 token/费用。公共部署前仍需正式认证。
+阶段 4 当时最终验证：后端 243 passed、3 skipped、7 warnings，365.58 秒；前端 15 passed，TypeScript 检查及生产构建成功，Vite 5.75 秒。跳过的是专用真实 MySQL/Redis 两项及 Windows 符号链接权限一项；warning 为非法 Embedding 测试的一条序列化提示和 Chroma 六条旧配置提示。前端保留既有大 bundle 提示。git diff --check 通过。当时在线 LLM 在 3C 的认证验证返回 MODEL_AUTH_ERROR，阶段 4 未改变凭据或重试在线调用，因此当时未完成真实供应商工具调用验收；后续充值复验结果见本文开头。最终回答的事实忠实性仍依赖模型提示词约束，功能回归不代替质量测评。usage 沿用最终文本生成计数，暂不合并额外决策调用的 token/费用。公共部署前仍需正式认证。
 
-下一阶段为 5：持久化场馆/账单模拟业务、多轮槽位、预览、明确确认、幂等写入和结果展示；当前只读网关为该阶段提供受控执行入口。
+阶段 4 当时的下一阶段为 5，已完成，见 [业务记录](implementation-business.md)；阶段 6 与在线功能验收也已完成。当前下一模块为意图识别与自动路由，见 [开发交接](HANDOFF.md)。

@@ -1,5 +1,7 @@
 # 阶段 4 受控查询工具实施计划
 
+> 历史执行计划，阶段 4 已完成，阶段 5/6 及真实在线功能验收也已补齐。正文中的旧认证失败和“下一阶段 5”不代表当前待办，见 [ROADMAP](../../ROADMAP.md) 和 [HANDOFF](../../HANDOFF.md)。
+
 > For agentic workers: use superpowers:executing-plans inline, task by task. 用户已授权本轮直接实施；保留当前工作区前序 RAG 变更，无提交或分支发布。
 
 Goal: 在校园服务模式完成模型查询工具、权限、审计、执行预算和前端状态闭环。

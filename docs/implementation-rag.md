@@ -1,8 +1,8 @@
 # RAG 实施与运行记录
 
-更新日期：2026-12-15。3A 的历史记录保留在第 1–6 节；用户于 2026-12-14 确认 3A 功能冒烟和运行环境联调可用。3B PDF/MinerU 的实现及真实解析记录见第 7 节；3C 检索增强见第 8 节。正式检索质量测评与优化按用户决定后置；专用测试 MySQL/Redis 自动化验收仍独立记录。
+更新日期：2026-12-15。3A/3B/3C 功能已实现；真实在线改写、混合检索/本地重排和重启后新检索已通过，见 [在线验收](implementation-online.md)。专用 MySQL/Redis 测试及默认 Docker 交付已通过，见 [交付记录](implementation-delivery.md)。正式质量测评与优化后置。第 1–6 节保留 3A 历史，PDF 见第 7 节，增强与在线结果见第 8 节；历史待办不可当作当前进度。
 
-## 1. 当前实现
+## 1. 3A 当时实现（历史）
 
 | 模块 | 实际行为 | 主要位置 |
 | --- | --- | --- |
@@ -21,7 +21,7 @@ SQL 保存事实原文，Chroma 保存可重建索引。索引缺失或损坏返
 
 ## 2. 本地准备与迁移
 
-以下命令从项目根目录执行。维护资料前停止后端，包括 uvicorn 的 reload 进程；当前只支持本机单进程使用持久化索引，未验收多个进程并发打开同一目录。MySQL 使用本机实例，Redis 使用已有虚拟机实例。
+以下命令从项目根目录执行。维护资料前停止所有使用同一持久化索引的后端进程，完成后再启动；当前未验收多进程共享同一目录。Windows 本地重排使用无 --reload 的单进程命令。MySQL 使用本机实例，Redis 复用已有可达服务，当前工作区是已有 Docker Redis，地址以 REDIS_URL 为准。
 
 先按 README 安装依赖，然后执行迁移：
 
@@ -111,9 +111,9 @@ asyncio.run(main())
 
 人工核对相应片段，按 [设计中的评测要求](design/rag.md#122-质量评测) 记录漏召回、错误召回和拒答。设定门槛后再启用 `RAG_ENABLED=true`，按 README 重启后端与前端，在工作台选择“校园资料”。核对有答案、无答案、引用原文、停止、刷新恢复、更新后历史引用、停用后无法回源等场景。
 
-### 4.1 批量检索评测
+### 4.1 批量检索评测准备（历史，按用户决定后置）
 
-单条试跑用上面的 `calibrate_rag.py`；批量校准用仓库内的 demo 资料与最小评测集，导入后自动跑检索并汇总指标。演示资料及 source_key：
+以下为早期本机资料和脚本记录，均位于忽略目录，不随仓库克隆交付，也不由 CLI 导入自动触发评测。当前可交付虚构资料在 demo/knowledge，两套资料内容及片段数不应混为一套。需要正式测评时先核对资料、标注与脚本口径，再显式运行；当前保持后置。早期资料及 source_key：
 
 - `.data/rag/import/library-policy.md` → `demo/library-policy`
 - `.data/rag/import/venue-policy.md` → `demo/venue-policy`
@@ -138,7 +138,7 @@ $env:PYTHONPATH = 'backend'
 
 常用参数：`--threshold` 临时覆盖 `RAG_MAX_COSINE_DISTANCE`；`--top-n`、`--top-k` 覆盖候选数与排名截断；`--print-hits` 控制每个问题展示条数；`--show-content` 打印片段摘要；`--json-out` 保存完整结果，便于比较不同门槛。`PASS`/`DROP` 与“疑似误召回”的判定口径见 [设计中的评测要求](design/rag.md#122-质量评测)，脚本用法另见 `.data/rag/eval/README.md`。
 
-当前状态：评测集和脚本已准备好，两份 demo 资料（`demo/library-policy`、`demo/venue-policy`）已通过在线 Embedding 导入并发布，`status=ready`、各 10 个片段；但真实检索评测与门槛校准尚未执行（`.data/rag/eval/last-run.json` 尚未生成）。等跑出结果后再把 `RAG_MAX_COSINE_DISTANCE` 定下来，然后开启 `RAG_ENABLED=true`。
+2026-12-08 历史状态：早期 demo 资料曾发布且各 10 块，当时未启用 RAG。当前本机已启用 RAG，显式功能门槛为 0.7，正式检索测评/门槛校准仍未执行。2026-12-15 在线验收使用可交付 demo/knowledge 两份资料、每份 3 块，验收库已清理；不能把早期片段数和临时 UUID 当作当前开发库事实。
 
 ## 5. 自动化验证
 
@@ -162,7 +162,7 @@ npm --prefix frontend run build
 
 两项跳过为未配置 `TEST_MYSQL_URL`、`TEST_REDIS_URL` 的真实依赖测试。后端有 4 条 warning：一条来自故意构造非法向量响应的序列化，三条来自 Chroma collection 旧配置兼容提示。构建保留大于 500 kB 的 bundle 提示，当前未做打包优化。迁移测试覆盖 SQLite upgrade/downgrade 和 MySQL 离线建表 SQL，不能替代真实 MySQL 事务验收。
 
-## 6. 待验收与限制
+## 6. 3A 当时的待验收与限制（历史）
 
 - 在线 Embedding 已真实调用成功（demo 资料导入/发布完成），但正式验收尚未执行：回答模型、专用 MySQL/Redis、检索召回率、引用忠实度、延迟和费用都还没有验收记录。本次实现没有修改真实 `.env`、没有向回答模型发送请求、没有操作业务数据库。
 - 前端验证覆盖 API/store 的模式、SSE、来源恢复和错误处理，未执行浏览器自动化或页面视觉验收。来源通过可展开卡片查看，回答正文中的 `[S1]` 暂为纯文本。
@@ -319,7 +319,7 @@ RAG_NEIGHBOR_MAX_CHUNKS=10
 
 完整增强检索冒烟使用独立 SQLite、真实本地 Chroma、真实 BM25 和真实本地重排；改写 HTTP 与 Embedding HTTP 使用受控替身，不触碰业务库/既有索引。已验证原问题保留、改写用于召回、分路与 RRF 分数、重排、种子及邻块、资料更新和停用。最终复验模型预热 8.44 秒，检索 0.19 秒，得到 1 个种子和 1 个邻块，无降级。产物 .data/rag/3c-smoke/result.json，脚本 run_smoke.py；均为忽略的本机产物，不是质量评测报告。
 
-在线改写显式冒烟使用本机现有 LLM 配置，对虚构图书馆问题调用一次，2.73 秒返回 MODEL_AUTH_ERROR。代码和替身链路已通过；现有供应商凭据需恢复后才能确认在线改写可用。未修改 LLM 凭据，未执行自动重试；运行时会标记 rewrite_unavailable 并回退原问题。记录 .data/rag/3c-smoke/online-rewrite.json。
+3C 开发当时的在线改写探针 2.73 秒返回 MODEL_AUTH_ERROR，记录 .data/rag/3c-smoke/online-rewrite.json；未修改凭据或自动重试，运行时按 rewrite_unavailable 回退原问题。后续真实在线改写已经通过，见 8.4；此失败保留为历史证据。
 
 最终验证命令与结果：
 
@@ -333,3 +333,7 @@ npm --prefix frontend run build
 后端 204 passed、3 skipped、7 warnings，234.69 秒；前端 12 passed，TypeScript 检查/生产构建成功，Vite 5.83 秒。跳过原因与第 7 节相同：真实 MySQL/Redis 两项及 Windows 符号链接一项。warning 为故意非法 Embedding 响应的一条序列化提示和 Chroma 的 6 条旧配置提示；前端保留既有 bundle 大小提示。新增测试覆盖正常、参数、权限、依赖、超时杀进程、revision 变化、来源恢复、预算约束和不记录正文的检索审计。
 
 本轮不做 Recall/MRR、门槛调优或回答质量比较。章节摘要索引仍为可选后续项；当前完成固定 RAG 流程，不包含下一阶段 Agent 受控工具调用。
+
+### 8.4 2026-12-15 真实在线联调增量
+
+真实在线改写已成功，首轮将“那借阅期限呢？”改为明确的图书馆借阅期限问题，1.062 秒。两份虚构资料通过真实 Embedding 导入独立 MySQL/Chroma，真实检索/BM25/本地重排后回答最多 5 本与 30 天，来源正文可回查，degraded_steps 为空。期间因账户欠费返回 HTTP 402；用户充值后完整复验通过，追问改写 2.078 秒，三次真实检索（含后端重启后的新问题）均无降级。运行计数为查询 Embedding 3、BM25 3、本地重排 3，资料导入另有 Embedding 2 批。正式质量测评仍后置，见 [在线实施记录](implementation-online.md)。此前 MODEL_AUTH_ERROR 和 402 保留为历史结果。

@@ -1,6 +1,7 @@
 """Replaceable HTTP and isolated local cross-encoder adapters."""
 import asyncio
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -10,6 +11,8 @@ import httpx
 
 from app.core.errors import AppError
 from app.adapters.pdf import _terminate
+
+log = logging.getLogger(__name__)
 
 
 def validate_scores(values, count):
@@ -100,6 +103,10 @@ class LocalReranker:
             except asyncio.CancelledError:
                 await asyncio.shield(self._stop())
                 raise
+            except NotImplementedError:
+                await self._stop()
+                log.warning('rerank_subprocess_unsupported use_single_worker_without_reload=true')
+                raise AppError('RERANK_UNAVAILABLE', '当前事件循环不支持本地重排进程；Windows 请使用单 worker 并去掉 --reload。', 503) from None
             except (OSError, ValueError, TimeoutError):
                 await self._stop()
                 raise AppError('RERANK_UNAVAILABLE', '本地重排环境不可用。', 503) from None

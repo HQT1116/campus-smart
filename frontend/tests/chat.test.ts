@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { createPinia, setActivePinia } from 'pinia'
 import { consumeEvents } from '../src/services/sse.ts'
 import { useChatStore } from '../src/stores/chat.ts'
+import { ApiError, request, streamChat } from '../src/services/api.ts'
 
 const originalFetch = globalThis.fetch
 afterEach(() => { globalThis.fetch = originalFetch })
@@ -16,6 +17,39 @@ function stream(text: string) {
 function event(type: string, payload = {}) {
   return 'event: ' + type + '\ndata: ' + JSON.stringify({ type, request_id:'r', run_id:'run', conversation_id:'c', event_seq:1, ...payload }) + '\n\n'
 }
+test('empty proxy failure is displayed without exposing JSON parsing errors or retrying POST', async () => {
+  setActivePinia(createPinia())
+  let posts = 0
+  globalThis.fetch = async (_url, init) => {
+    if (init?.method === 'POST') posts++
+    return new Response(null, {status: 500})
+  }
+  const chat = useChatStore()
+  await chat.sendMessage('hello')
+  assert.match(chat.error ?? '', /服务.*(不可用|连接|启动)/)
+  assert.doesNotMatch(chat.error ?? '', /JSON|Unexpected|Response/)
+  assert.equal(chat.messages.length, 0)
+  assert.equal(chat.loading, false)
+  assert.equal(posts, 1)
+})
+
+test('HTML and truncated JSON errors from the stream endpoint become safe API failures', async () => {
+  for (const content of ['<html>private gateway detail</html>', '{"error":']) {
+    globalThis.fetch = async () => new Response(content, {status: 502})
+    let delivered = false
+    await assert.rejects(streamChat('c', 'r', 'hello', () => {delivered = true}, new AbortController().signal),
+      (error: unknown) => error instanceof ApiError && error.code === 'HTTP_ERROR' && !error.message.includes('private'))
+    assert.equal(delivered, false)
+  }
+})
+
+test('successful responses with empty or invalid envelopes are rejected as invalid API responses', async () => {
+  for (const content of ['', '{"data":', 'null', '[]', '{}']) {
+    globalThis.fetch = async () => new Response(content, {status: 200})
+    await assert.rejects(request('/conversations'),
+      (error: unknown) => error instanceof ApiError && error.code === 'INVALID_RESPONSE')
+  }
+})
 test('SSE handles split UTF8, CRLF, multiline data and comments', async () => {
   const output: string[] = []
   const source = ': ping\r\n\r\nevent: message_delta\r\ndata: {"type":"message_delta",\r\ndata: "content":"中文"}\r\n\r\n'

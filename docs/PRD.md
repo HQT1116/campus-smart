@@ -12,13 +12,15 @@
 
 截至 2026-12-15：
 
-- 阶段 5：已实现 SQL 模拟业务、多轮草稿、不可变预览、按钮确认、取消/过期、幂等写入、时段冲突保护及结果恢复；本地接口、迁移、模型替身 SSE 和真实浏览器流程已有验证。在线模型与专用真实依赖验收单列，见 [业务实施记录](implementation-business.md)。
+- 阶段 5：已实现 SQL 模拟业务、多轮草稿、不可变预览、按钮确认、取消/过期、幂等写入、时段冲突保护及结果恢复；真实浏览器、专用 MySQL/Redis 已通过。2026-12-15 真实模型多轮预览、文字不确认、独立确认、幂等隔离及结果自然语言查询通过，最终回复标记泄漏已修复并复验，见 [在线记录](implementation-online.md) 与 [业务记录](implementation-business.md)。
 
 - 已完成：聊天与记忆模块，包括会话/消息/运行持久化、SSE 流式问答、Redis 近期上下文缓存、滚动摘要和断线恢复。实施记录见 [implementation-chat.md](implementation-chat.md)。
-- 部分完成：`backend/Dockerfile`、`frontend/Dockerfile` 与 `docker-compose.yml` 已提供，可启动 MySQL/Redis/前后端；但镜像构建与全栈运行待验收，且 compose 尚未注入 `EMBEDDING_*`/`RAG_*` 配置、未挂载 Chroma 数据卷，容器内 RAG 尚不可用，说明见 [deployment.md](deployment.md)。
-- 阶段 4：已接入受控查询、权限、Schema、审计、预算和前端恢复；阶段 5 切换为 SQL 模拟服务并增加查询/预览工具，确认由用户按钮授权。真实供应商 function calling 待认证恢复后验收，见 [工具实施记录](implementation-tools.md)。
-- RAG：3A 经用户确认可用，3B PDF/MinerU、物理页码和失败恢复已验证；3C 改写、BM25/RRF、重排和邻块已接入并通过回归与真实本地模型冒烟。在线改写因现有 LLM 的 MODEL_AUTH_ERROR 待复验；正式质量测评与优化后置，专用 MySQL/Redis 自动化测试仍单列验收。见 [implementation-rag.md](implementation-rag.md)。
+- 阶段 6 主线：默认镜像构建、RAG/Embedding/Agent 配置与数据卷、空卷迁移及全栈运行、nginx SSE、业务确认和重建恢复验收通过；专用真实 MySQL/Redis 两项自动化通过。可选 PDF/本地重排镜像和另一台实体机器验收单列；真实在线增量见 [在线记录](implementation-online.md)，交付边界见 [交付记录](implementation-delivery.md) 与 [运行手册](deployment.md)。
+- 阶段 4：已接入受控查询、权限、Schema、审计、预算和前端恢复；真实供应商查询/预览 function calling 及最终回复修复后的在线复验通过，确认由独立用户 HTTP 操作授权，见 [工具记录](implementation-tools.md) 和 [在线记录](implementation-online.md)。
+- RAG：3A/3B/3C 已实现与回归；真实文本/扫描 PDF、本地重排已有记录，2026-12-15 真实在线改写、混合检索/重排引用回答、重启后的实时检索无降级通过。正式质量测评与优化后置，见 [RAG 记录](implementation-rag.md) 与 [在线记录](implementation-online.md)。
 - 未开始：arXiv 检索、复杂多 Agent 编排和真实统一认证。
+
+下一模块（用户于 2026-12-15 指定）：意图识别与自动路由，先完成路由，专业 Agent 和多 Agent 执行后续实现。2026-12-16 已形成 [路由设计草案](design/intent-routing.md)，建议先提供独立决策接口：单意图返回一个目标 Agent，多意图返回多个目标 Agent，意图不确定时返回澄清；不执行 Agent 或业务操作。独立接口或聊天 auto 接入范围、意图目录及分类方案待用户审阅。当前仍由客户端显式提交 answer_mode=chat|knowledge|tools；尚无自动意图接口、auto 模式或独立路由器。三路融合权重不沿用原始设想作为现行契约。见 [开发交接](HANDOFF.md)。
 
 ## 核心场景
 
@@ -29,15 +31,18 @@
 ## 功能需求
 
 - 会话：创建、列出、读取会话和消息；Redis 保存近期上下文，MySQL 保存完整消息。
-- RAG：支持 Markdown/PDF 导入、哈希去重、版本标记、基础切片、Chroma 向量检索和来源引用；证据不足时拒答。
+- RAG：支持 Markdown/TXT/PDF 导入、哈希去重、版本标记、结构切片、可配置查询改写、Dense/BM25 召回、RRF、重排及相邻片段；答案引用可追踪来源，证据不足时说明资料不足。
 - 场馆：场馆列表、时间段可用性、预约预览和确认；缺少槽位时追问；确认使用幂等键。
 - 账单：账单查询、创建预览和确认；校验金额、类型和截止时间，并记录审计。
+- 意图路由（设计中）：识别一个或多个明确意图，生成受类型约束的单 Agent、多 Agent 或澄清决策。路由不授予工具和写权限，不把多意图等同于歧义；先实现路由，专业 Agent、任务拆分和结果聚合后续实现。候选 API/目录/算法见 [设计草案](design/intent-routing.md)，尚不能作为现有接口调用。
 
 ## API v1
 
 阶段 5：preview 返回持久化 preview_id 和完整 fields；confirm 正文改为 preview_id/confirmed=true/idempotency_key，拒绝历史直接写入正文。新增本人预约、业务预览查询/取消。Agent 仅查询与预览，不注册确认工具。
 
-2026-12-15 阶段 4 开发增量：新增 answer_mode=tools（校园服务），固定只读工具 list_venues/check_availability/list_bills；使用服务端身份和有界执行。SSE tool_start/tool_result 携带安全调用状态，assistant_message.tool_calls 从 SQL 审计恢复。通过 Alembic 新增 tool_calls 表；预约/账单写工具在阶段 5，详见 [Agent 编排设计](design/agent-orchestration.md)。
+当前契约：answer_mode 为 chat|knowledge|tools，默认 chat。工具白名单共六项：list_venues、check_availability、list_bills、list_reservations、preview_reservation、preview_bill。模型能查询及保存草稿/预览，业务结果只能由独立 HTTP 明确确认创建；没有 confirm_* 模型工具。SSE tool_start/tool_result 携带安全状态，历史/快照从 SQL 审计恢复。详见 [Agent 编排设计](design/agent-orchestration.md)。
+
+以下 3A/3B/3C 开发增量按历史阶段记录，出现的“后续/待完成”仅指当时；当前实现状态以上文及 ROADMAP 为准。
 
 2026-12-15 RAG 3C：增加有界多轮改写、BM25/RRF、Cross-Encoder 重排和同版本邻块扩展。保留单路配置；增强依赖失败按规则降级并通过现有 retrieval_result 的 degraded_steps 表达。需澄清时不生成校园事实，SSE 可附 needs_clarification。正式质量测评与门槛校准后置。
 
@@ -67,15 +72,15 @@
 | POST | `/bills/preview` | 账单预览 |
 | POST | `/bills/confirm` | 确认创建账单 |
 
-SSE 事件包括 `accepted`、`message_delta`、`tool_start`、`tool_result`、`error` 和 `done`，事件名与 JSON `type` 一致。聊天前显式创建会话，每次逻辑发送携带 `client_request_id`；同一会话一次只接受一个运行。断线后查询运行快照和历史，本阶段不自动重放生成。接口、状态及记忆规则详见 [聊天与记忆设计](design/chat-and-memory.md)。写接口必须由后端取得用户身份。
+SSE 事件包括 `accepted`、`retrieval_result`（knowledge 模式）、`message_delta`、`tool_start`、`tool_result`、`error` 和 `done`，事件名与 JSON `type` 一致。聊天前显式创建会话，每次逻辑发送携带 `client_request_id`；同一会话一次只接受一个运行。断线后查询运行快照和历史，不自动重放生成。接口、状态及记忆规则详见 [聊天与记忆设计](design/chat-and-memory.md)。写接口必须由后端取得用户身份。
 
 ## 数据与非功能要求
 
-- MySQL 使用本机已安装的服务，保存用户、会话、消息、聊天运行、会话摘要、预约、账单、工具调用和审计。
-- Redis 使用虚拟机中已可用的服务，通过环境变量配置其可达地址；聊天阶段缓存近期上下文，后续支持限流及任务状态。Redis 缓存可由 MySQL 重建。Docker Compose 是可选替代方式。
-- Chroma 保存知识库 chunk、Embedding 和来源元数据；开发阶段使用本地持久化目录。
+- MySQL 使用本机已安装的服务，保存会话、消息、聊天运行、会话摘要、知识库文档/版本/片段、业务草稿/预览/结果和审计。当前保存演示 user_id 归属，没有 User 表或正式认证。
+- Redis 复用已有可达实例，通过 REDIS_URL 配置；当前工作区使用已有 Docker Redis。仅缓存近期 completed 消息和摘要，可从 MySQL 重建；限流、异步任务状态尚未实现。整套 Docker Compose 是可选替代方式。
+- Chroma 保存可重建的知识库向量索引及过滤元数据，片段事实正文和发布状态以 MySQL 为准；不保存私人聊天长期记忆。开发阶段使用本地持久化目录。
 - 私人资源进行 user_id 级权限检查；写操作幂等、可审计。
-- 普通问答目标 P95 小于 8 秒（受模型服务影响），工具错误返回结构化信息。
+- 普通问答目标 P95 小于 8 秒（受模型服务影响），目前未做统计验收；功能小样本耗时不能视为 P95 达标。工具错误返回结构化信息。
 
 ## 验收标准
 
@@ -83,4 +88,4 @@ RAG 答案含来源；多轮预约保留槽位；未确认不产生写入；重�
 
 ## 后续规划
 
-核心闭环稳定后再增加三路意图融合、Orchestrator、MCP、真实 arXiv、统一认证、异步任务和独立 Chroma 服务。
+优先开发意图识别与自动路由；自动模式的接口和三路融合方案先设计后实现。Orchestrator、MCP、真实 arXiv、统一认证、异步任务和独立 Chroma 服务仍是后续候选，不因出现在原始设想中就视为已经排期。正式认证必须先于公开部署，正式质量测评与优化继续后置。

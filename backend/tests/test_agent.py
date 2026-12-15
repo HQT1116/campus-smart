@@ -110,3 +110,38 @@ async def test_agent_deadline_survives_chat_consuming_each_chunk_in_separate_tas
         assert error.value.code == 'AGENT_TIMEOUT'
     finally:
         await source.aclose()
+
+
+@pytest.mark.parametrize('pieces', [
+    ['<｜DSML｜ calls><｜DSML｜ invoke name="list_bills">'],
+    ['请核对预览。<', '｜D', 'SM', 'L｜ calls>'],
+])
+async def test_final_answer_rejects_internal_tool_markup_across_delta_boundaries(pieces):
+    agent, model, executor = setup([{'calls':[]}])
+    async def malformed(messages):
+        for text in pieces:
+            yield ModelChunk(content=text)
+        yield ModelChunk(finish_reason='stop')
+    model.stream = malformed
+    received = []
+    async def emit(kind, payload):
+        pass
+    with pytest.raises(AppError) as caught:
+        async for item in agent.stream('alice', {'conversation_id':'cid','run_id':'rid'},
+            [{'role':'system','content':'query'},{'role':'user','content':'确认'}], emit):
+            received.append(item.content)
+    assert caught.value.code == 'MODEL_TOOL_RESPONSE_INVALID'
+    assert 'DSML' not in ''.join(received) and '<' not in ''.join(received)
+    assert executor.calls == []
+
+
+async def test_final_answer_preserves_literal_marker_prefix_and_terminal_usage():
+    agent, model, _ = setup([{'calls':[]}])
+    async def literal(messages):
+        yield ModelChunk(content='模拟数据：1 <')
+        yield ModelChunk(content=' 2，文本 <｜D')
+        yield ModelChunk(finish_reason='stop', usage={'total_tokens':12})
+    model.stream = literal
+    chunks = await collect(agent)
+    assert ''.join(c.content for c in chunks) == '模拟数据：1 < 2，文本 <｜D'
+    assert chunks[-1].finish_reason == 'stop' and chunks[-1].usage == {'total_tokens':12}

@@ -1,6 +1,8 @@
 # RAG 知识库问答技术设计
 
-> 更新日期：2026-12-15。状态：3A 经用户确认可用，3B 真实文本/扫描 PDF 冒烟通过；3C 已接入改写、BM25/RRF、重排与邻块，真实本地模型冒烟通过，在线改写联调遇 MODEL_AUTH_ERROR。正式质量测评与优化后置。验证及限制见 [RAG 实施记录](../implementation-rag.md)。依据《智能客服.md》、[PRD](../PRD.md) 和 [开发计划](../ROADMAP.md)。
+2026-12-15 Windows 运行兼容：本地重排使用异步子进程，Windows 源码启动采用不带 --reload、单 worker 的 Uvicorn；当前版本的 reload 模式使用不支持异步子进程的事件循环。重排启动遇到 NotImplementedError 时转换为 RERANK_UNAVAILABLE，由现有 lifespan 记录降级并继续提供 API，不因可选增强失败退出整个后端。该模式下重排请求继续按既有规则降级，日志提供启动模式提示。
+
+> 更新日期：2026-12-15。状态：3A 经用户确认可用，3B 真实文本/扫描 PDF 冒烟通过；3C 已接入改写、BM25/RRF、重排与邻块。充值后真实在线改写、混合检索/本地重排引用回答及重启后新检索无降级通过。正式质量测评与优化后置。验证及限制见 [RAG 实施记录](../implementation-rag.md) 和 [在线验收](../implementation-online.md)。依据《智能客服.md》、[PRD](../PRD.md) 和 [开发计划](../ROADMAP.md)。
 > 已确认：先完成向量检索问答闭环，再补查询改写、BM25/RRF、重排及相邻片段；Embedding 使用在线 API，服务与模型独立配置。其余初始参数为设计建议值，需通过资料样例和评测校准。
 
 ## 1. 目标、边界与分步交付
@@ -60,6 +62,8 @@ flowchart TD
 | ChatService | 复用 run、幂等、SSE、检查点、取消与终态事务，保存来源快照 |
 
 代码遵循已有 `services/`、`adapters/`、`repositories/`、`models/` 分层。导入、检索、来源和消息元数据使用 Pydantic/TypeScript 契约；供应商输出、解析结果和模型输出必须校验，不能直接驱动状态变化。
+
+图表中的 DocumentParser/Chunker/Retriever/AnswerContextBuilder 是职责名称，不表示存在同名独立类；当前解析切片在 services/ingestion.py 与 adapters/pdf.py，检索流程在 RagService，最终上下文选择在 MemoryService.build_knowledge。下一模块应复用现有实现。
 
 ## 3. 资料范围与导入入口
 
@@ -178,11 +182,11 @@ collection 按知识库与 Embedding 指纹隔离。模型改变需要构建并�
 2. 当前原始问题向量化，带知识库和版本过滤召回，建议 `top_n=20`。
 3. 回源核对片段 ID、版本与正文哈希；不一致属于索引异常，不作为无资料。
 4. 按 cosine distance 排序、过滤不满足门槛的片段，按 ID 和正文哈希去重。
-5. 最多选取 `top_k=5`，再按最终上下文预算选择完整证据；返回实际送入模型的集合。
+5. RagService 保留有界、已校验的候选 items，MemoryService 在完整包装预算下跳过过长块并尝试后续候选，最多选取 top_k=5；不能先截前五块再计算最终预算。启用增强后按下节处理种子和邻块；SSE 的 sources 来自最终实际送入模型的证据。
 
 3A 使用当前问题检索，不承诺解决所有省略指代。“那周末呢”等问题证据不足时请用户补充，不用旧回答或会话摘要冒充本轮证据。
 
-门槛为 `max_cosine_distance`，用选定模型和测试资料校准，无通用 0.5 分界。首次联调可观察原始排名，但正式启用前必须填写门槛并记录无答案样例。相似度表示相关程度，不保证足以回答；生成仍只能使用证据支持的事实。
+门槛为 max_cosine_distance，无通用 0.5 分界，启用 RAG 必须显式填写。当前本机功能联调值为 0.7，已跑通功能但未正式质量校准；公开质量结论需另用有答案/无答案集验证。相似度表示相关程度，不保证足以回答，生成仍只能使用证据支持的事实。
 
 ### 7.2 完整增强链路（3C）
 
@@ -271,7 +275,7 @@ RAG 原文不放进 Redis 会话缓存、不重复注入下一轮；历史回答
 
 ### 9.1 模式与幂等
 
-沿用 `POST /api/v1/chat/stream`，增加可选 `answer_mode: chat | knowledge`，省略为 chat。前端提供“普通对话 / 校园资料”选择，不依赖尚未实现的意图识别。
+沿用 POST /api/v1/chat/stream，当前 answer_mode 可选 chat|knowledge|tools，省略为 chat。本文描述 knowledge；tools 的查询/预览规则见 Agent 与业务设计。前端显式选择“普通对话 / 校园资料 / 校园服务”，意图识别和 auto 模式尚未实现，已作为下一模块安排。
 
 ```json
 {
@@ -345,10 +349,10 @@ HTTP 前参数错误 400、资源 404、冲突 409、依赖配置或不可用 50
 | EMBEDDING_BATCH_SIZE / EMBEDDING_TIMEOUT_SECONDS | 16 / 5，批量导入可另设较长单次上限 |
 | RAG_CHUNK_TARGET_CHARS / RAG_CHUNK_MAX_CHARS / RAG_CHUNK_OVERLAP_CHARS | 500 / 800 / 80 |
 | RAG_DENSE_TOP_N / RAG_TOP_K | 20 / 5 |
-| RAG_MAX_COSINE_DISTANCE | 启用前校准并填写，无通用默认 |
+| RAG_MAX_COSINE_DISTANCE | 无通用默认，启用需显式填写；本机功能值 0.7，正式质量校准后置 |
 | RAG_CONTEXT_MAX_TOKENS / RAG_TIMEOUT_SECONDS | 2400 / 12，受总预算约束 |
 | RAG_REWRITE_ENABLED / RAG_BM25_ENABLED / RAG_RERANK_ENABLED | 默认 false，对应功能验收后开启 |
-| RERANK_BASE_URL / RERANK_API_KEY / RERANK_MODEL | 3C 重排启用时独立配置 |
+| RERANK_BASE_URL / RERANK_API_KEY / RERANK_MODEL | 仅 http 重排模式独立配置；local 使用下面的 Python 与模型路径 |
 | RAG_REWRITE_TIMEOUT_SECONDS / RAG_BM25_TIMEOUT_SECONDS | 3 / 3 秒，受检索总预算限制 |
 | RAG_BM25_TOP_N / RAG_BM25_MIN_SCORE / RAG_BM25_MIN_COVERAGE | 20 / 1.0 / 0.5，功能值待质量校准 |
 | RERANK_PROVIDER / RERANK_PYTHON / RERANK_MODEL_PATH | http 或 local；本地独立环境/离线模型目录 |
@@ -392,7 +396,7 @@ HTTP 前参数错误 400、资源 404、冲突 409、依赖配置或不可用 50
 - 工程验收要求来源 ID/版本可解析率 100%、禁止跨用户读取、禁用资料不进入新检索。无答案样例逐条核对，编造具体规定视为验收失败。小样本达标不代表生产总体表现。
 - 3C 使用同一数据集比较 dense-only、改写、hybrid、rerank、邻接扩展，并报告延迟、调用次数、token/费用和错误案例。
 
-本仓库已提供一套 3A 联调用的最小评测集，正式验收前需按上文规模扩展：
+本机忽略目录中保留一套 3A 联调用最小评测集，未作为可随 Git 克隆交付的资产；新环境不能假定存在。正式质量测评时需先审阅/迁入受版本控制的评测目录并扩展，当前不执行：
 
 - 评测集：`.data/rag/eval/questions.yaml`，当前 15 条（10 条有答案、5 条无答案或范围外）。字段包括 `id`、`question`、`type`（`answerable`/`unanswerable`）、`expected_sources`、`expected_sections`、`expected_version_ids`、`expected_chunk_ids`、`key_points` 和 `expected_behavior`；`expected_version_ids`、`expected_chunk_ids` 先留空，导入并发布资料后可回填。
 - 批量脚本：`.data/rag/eval/run_retrieval_eval.py` 读取评测集，对每个问题执行原始向量检索，输出 top 命中、距离、是否过门槛及命中的资料与标题，并汇总 Recall@5、Returnable@5、Top1、MRR@5、章节命中率，以及无答案问题的门槛内无命中率。它只衡量召回，不调用回答模型，也不衡量最终回答的忠实度和引用质量。
@@ -407,7 +411,9 @@ HTTP 前参数错误 400、资源 404、冲突 409、依赖配置或不可用 50
 
 阶段验收执行后端测试、前端测试和构建，并补充专用数据库、本地索引及真实模型联调，在实施记录保存实际命令、版本、结果、费用边界和限制。3A 自动化验证已执行，见实施记录；已有回归数字不能替代真实模型和质量验收。
 
-## 13. 实施顺序与待改动位置
+## 13. 原始实施顺序与代码位置
+
+以下是阶段 3 的历史实施顺序，主线功能已完成；不是下一会话待办。当前下一模块为意图识别与自动路由，见 [开发交接](../HANDOFF.md)。正式质量测评和章节摘要仍按后续范围处理。
 
 1. 完成第二阶段真实依赖验收，准备公共资料、Embedding 服务信息和问答标注。
 2. 同步 PRD 及聊天/API/前端契约，定义类型、迁移、替身接口。
@@ -424,4 +430,4 @@ HTTP 前参数错误 400、资源 404、冲突 409、依赖配置或不可用 50
 - [Chroma 官方仓库](https://github.com/chroma-core/chroma)
 - [MinerU 官方仓库](https://github.com/opendatalab/MinerU)
 
-本节描述后续实施顺序；3A 的实际依赖、迁移验证、测试结果和限制见 [实施记录](../implementation-rag.md)，不能将设计目标视为已取得的联调结果。
+本节保留原始阶段顺序；实际依赖、迁移验证、测试结果和限制见 [实施记录](../implementation-rag.md) 及 [在线验收](../implementation-online.md)，不能将设计目标视为已取得的测评结果。

@@ -8,6 +8,27 @@ from app.core.config import Settings
 from app.core.errors import AppError
 
 
+async def test_unsupported_subprocess_loop_becomes_structured_rerank_failure(tmp_path, monkeypatch):
+    import app.adapters.rerank as module
+
+    async def unsupported(*args, **kwargs):
+        raise NotImplementedError
+
+    monkeypatch.setattr(module.asyncio, 'create_subprocess_exec', unsupported)
+    adapter = module.LocalReranker(Settings(_env_file=None, rerank_python=sys.executable,
+        rerank_model_path=str(tmp_path)))
+    try:
+        with pytest.raises(AppError) as caught:
+            await adapter.start()
+        assert caught.value.code == 'RERANK_UNAVAILABLE'
+        assert adapter.process is None
+        with pytest.raises(AppError) as unavailable:
+            await adapter.rank('问题', [{'content': '正文'}])
+        assert unavailable.value.code == 'RERANK_UNAVAILABLE'
+    finally:
+        await adapter.close()
+
+
 async def test_local_worker_timeout_kills_process_and_cannot_leave_stale_scores(tmp_path, monkeypatch):
     import app.adapters.rerank as module
     worker = tmp_path/'worker.py'

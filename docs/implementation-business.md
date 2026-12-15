@@ -1,6 +1,6 @@
 # 场馆与账单闭环实施记录
 
-更新日期：2026-12-15。阶段 5 实现 SQL 模拟业务、多轮补全、不可变预览、用户确认、幂等写入与结果恢复。正式检索/回答质量测评按用户决定后置。阶段 6 继续交付复现和运行验收。
+更新日期：2026-12-15。阶段 5 SQL 模拟业务、多轮补全、预览/明确确认、幂等和恢复已完成；阶段 6 默认交付及真实在线功能验收已通过，见 [交付记录](implementation-delivery.md) 和 [在线记录](implementation-online.md)。下一模块为意图识别与自动路由，正式质量测评继续后置。
 
 ## 使用方式
 
@@ -8,7 +8,7 @@
 
 ```powershell
 & 'D:/condaenv/campus-smart/python.exe' -s -m alembic -c backend/alembic.ini upgrade head
-& 'D:/condaenv/campus-smart/python.exe' -s -m uvicorn app.main:app --app-dir backend --reload
+& 'D:/condaenv/campus-smart/python.exe' -s -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000
 npm --prefix frontend run dev
 ```
 
@@ -58,6 +58,8 @@ git diff --check
 
 ## 已知限制
 
-模拟业务未接真实校园系统，未实现实际支付、预约取消/退款或场馆管理。首版两个固定时段、最近 100 条列表；预览取消不等于取消已确认预约。真实供应商 function calling 尚未在线验收：此前 MODEL_AUTH_ERROR，本轮未修改密钥或使用付费在线请求。表单业务可独立使用。Agent 决策 token 仍未合并进最终文本 usage，正式测评和性能优化继续后置。
+2026-12-15 后续真实在线验收：预约/账单两轮槽位补全、预览、文字不确认、独立 HTTP 确认、重复确认、身份隔离及确认后自然语言查询均通过；最终回复内部标记问题已修复，并在用户充值后的完整在线复验通过。9 组场景及 15 次响应的内容核对见 [在线记录](implementation-online.md)。下段保留本阶段原始验证边界，不表示最新供应商状态。
+
+当前限制：模拟业务未接真实校园系统，未实现实际支付、预约取消/退款或场馆管理。首版两个固定时段、最近 100 条列表；预览取消不等于取消已确认预约。表单业务可独立使用。Agent 决策 token 尚未合并进最终文本 usage，正式测评和性能优化继续后置。阶段 5 当时未调用付费模型，之后已补齐真实在线验收，不能将当时的 MODEL_AUTH_ERROR 当作当前阻塞。
 
 本轮未提交、推送或部署，保留既有 RAG/工具未提交改动。
