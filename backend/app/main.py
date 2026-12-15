@@ -17,6 +17,13 @@ from app.adapters.memory import RedisMemoryStore
 from app.repositories.chat import ChatRepository
 from app.services.memory import MemoryService
 from app.services.chat import ChatService
+from app.repositories.tools import ToolRepository
+from app.services.tools import ToolExecutor
+from app.services.agent import AgentService
+from app.services.business import BusinessQueryService
+from app.adapters.business import SQLBusinessAdapter
+from app.repositories.business import BusinessRepository
+from app.services.workflow import BusinessWorkflowService
 from app.api.chat import router as chat_router
 from app.api.demo import router as demo_router
 from app.api.health import router as health_router
@@ -33,7 +40,7 @@ def create_app(settings=None, llm=None, cache=None, rag=None):
     cache = cache if cache is not None else RedisMemoryStore(settings)
     memory = MemoryService(repo, cache, model, settings)
     knowledge_repo = None
-    embedding = vector = None
+    embedding = vector = lexical = reranker = None
     if settings.rag_enabled:
         from app.repositories.knowledge import KnowledgeRepository
         knowledge_repo = KnowledgeRepository(database, settings)
@@ -42,12 +49,25 @@ def create_app(settings=None, llm=None, cache=None, rag=None):
             from app.adapters.vector import ChromaVectorStore
             from app.services.rag import RagService
             embedding, vector = OpenAIEmbedding(settings), ChromaVectorStore(settings)
-            rag = RagService(knowledge_repo, embedding, vector, settings)
-    chat = ChatService(repo, memory, model, settings, rag)
+            if settings.rag_bm25_enabled:
+                from app.adapters.lexical import BM25Retriever
+                lexical = BM25Retriever(knowledge_repo)
+            if settings.rag_rerank_enabled:
+                from app.adapters.rerank import HTTPReranker, LocalReranker
+                reranker = LocalReranker(settings) if settings.rerank_provider == 'local' else HTTPReranker(settings)
+            rag = RagService(knowledge_repo, embedding, vector, settings, lexical=lexical, reranker=reranker, rewriter=model)
+    tool_repo = ToolRepository(database, repo)
+    business = BusinessQueryService(SQLBusinessAdapter(database))
+    workflow = BusinessWorkflowService(BusinessRepository(database, repo))
+    executor = ToolExecutor(business, tool_repo, settings, workflow=workflow)
+    agent = AgentService(model, executor, settings) if settings.agent_enabled else None
+    chat = ChatService(repo, memory, model, settings, rag, agent)
 
     async def recover_once():
         try:
             await repo.recover()
+            if database.engine:
+                await tool_repo.recover()
         except Exception as exc:
             log.warning("run_recovery_unavailable error_type=%s", type(exc).__name__)
 
@@ -58,6 +78,11 @@ def create_app(settings=None, llm=None, cache=None, rag=None):
 
     @asynccontextmanager
     async def lifespan(app):
+        if reranker:
+            try:
+                await reranker.start()
+            except AppError as exc:
+                log.warning('rerank_startup_failed code=%s', exc.code)
         await recover_once()
         recovery = asyncio.create_task(recovery_loop())
         try:
@@ -74,12 +99,19 @@ def create_app(settings=None, llm=None, cache=None, rag=None):
                 await embedding.close()
             if vector:
                 await vector.close()
+            if lexical:
+                await lexical.close()
+            if reranker:
+                await reranker.close()
             await database.close()
 
     app = FastAPI(title="Campus Intelligent Service Platform", version="0.2.0", lifespan=lifespan)
     app.state.settings, app.state.database, app.state.repo = settings, database, repo
     app.state.chat, app.state.memory, app.state.cache = chat, memory, cache
     app.state.knowledge_repo = knowledge_repo
+    app.state.tool_repo = tool_repo
+    app.state.business, app.state.workflow = business, workflow
+    app.state.tool_executor = executor
 
     @app.middleware("http")
     async def request_identity(request: Request, call_next):

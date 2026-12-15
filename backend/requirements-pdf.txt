@@ -1,0 +1,4 @@
+# Install in an isolated environment, not the FastAPI environment.
+mineru[pipeline]==3.4.5
+# Required by the bundled OCR operators but absent from the upstream dependency metadata.
+six>=1.16,<2

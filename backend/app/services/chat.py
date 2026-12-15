@@ -11,16 +11,19 @@ log = logging.getLogger(__name__)
 
 
 class ChatService:
-    def __init__(self, repo, memory, model, settings, rag=None):
+    def __init__(self, repo, memory, model, settings, rag=None, agent=None):
         self.repo, self.memory, self.model, self.settings = repo, memory, model, settings
         self.tasks = set()
         self.rag = rag
+        self.agent = agent
 
     async def accept(self, user, cid, key, text, answer_mode="chat"):
         if self.model is None:
             raise AppError("LLM_NOT_CONFIGURED", "请先填写 LLM_BASE_URL、LLM_API_KEY 和 LLM_MODEL。", 503)
         if answer_mode == "knowledge" and self.rag is None:
             raise AppError("RAG_NOT_CONFIGURED", "校园资料服务尚未配置。", 503)
+        if answer_mode == 'tools' and (not self.settings.agent_enabled or self.agent is None):
+            raise AppError('AGENT_NOT_CONFIGURED', '校园服务查询尚未启用。', 503)
         self.memory.validate_input(text, answer_mode)
         return await self.repo.accept(user, cid, key, text, answer_mode)
 
@@ -61,19 +64,28 @@ class ChatService:
             async with asyncio.timeout(self.settings.chat_total_timeout_seconds):
                 await self.repo.start(user, cid, rid)
                 if ids.get("answer_mode") == "knowledge":
-                    retrieval = await self.rag.retrieve(text)
+                    if self.settings.rag_rewrite_enabled:
+                        history = await self.memory.retrieval_history(user, cid)
+                        retrieval = await self.rag.retrieve(text, history=history)
+                    else:
+                        retrieval = await self.rag.retrieve(text)
                     if hasattr(retrieval, "model_dump"):
                         retrieval = retrieval.model_dump()
                     messages, sources = await self.memory.build_knowledge(user, cid, text, rid, retrieval["items"])
                     metadata = {"schema_version":1,"answer_mode":"knowledge",
                         "answer_status":"pending","knowledge_base_revision":retrieval["revision"],
                         "sources":sources,"cited_source_ids":[]}
+                    if retrieval.get('degraded_steps'):
+                        metadata['degraded_steps'] = retrieval['degraded_steps']
                     await self.repo.save_metadata(user, cid, rid, metadata)
                     await queue.put(("retrieval_result",{"status":"matched" if sources else "no_evidence",
                         "knowledge_base_revision":retrieval["revision"], "sources":sources,
-                        "degraded_steps":retrieval.get("degraded_steps",[])}))
+                        "degraded_steps":retrieval.get("degraded_steps",[]),
+                        **({'needs_clarification': True} if retrieval.get('needs_clarification') else {})}))
                     if not sources:
                         partial = "现有校园资料不足以回答这个问题，请补充具体信息或查阅学校官方资料。"
+                        if retrieval.get('needs_clarification'):
+                            partial = '请补充具体的场所、事项或时间，以便我检索对应的校园资料。'
                         metadata = {**metadata,"answer_status":"insufficient_evidence"}
                         await queue.put(("message_delta",{"message_id":ids["assistant_message_id"],"content":partial}))
                         persisting = True
@@ -82,10 +94,14 @@ class ChatService:
                         await self._refresh(user,cid,rid)
                         await queue.put(("done",self._done(ids,None,metadata)))
                         return
+                elif ids.get('answer_mode') == 'tools':
+                    messages = await self.memory.build(user, cid, text, rid, tools=True)
                 else:
                     messages = await self.memory.build(user, cid, text, rid)
                 finish = None
-                source = self.model.stream(messages)
+                async def emit(kind, payload):
+                    await queue.put((kind, payload))
+                source = self.agent.stream(user, ids, messages, emit) if ids.get('answer_mode') == 'tools' else self.model.stream(messages)
                 pending = None
                 try:
                     pending = asyncio.create_task(anext(source))
@@ -170,7 +186,9 @@ class ChatService:
                 await queue.put(("error", {"code":code, "message":message,
                     "retryable":code not in ("MODEL_AUTH_ERROR", "MODEL_REQUEST_REJECTED", "EMBEDDING_AUTH_ERROR",
                         "EMBEDDING_REQUEST_REJECTED","EMBEDDING_INPUT_INVALID",
-                        "EMBEDDING_RESPONSE_INVALID","EMBEDDING_PROFILE_MISMATCH","RAG_CITATION_INVALID")}))
+                        "EMBEDDING_RESPONSE_INVALID","EMBEDDING_PROFILE_MISMATCH","RAG_CITATION_INVALID",
+                        'MODEL_TOOL_RESPONSE_INVALID','TOOL_NOT_ALLOWED','TOOL_ARGUMENTS_INVALID',
+                        'AGENT_STEP_LIMIT','AGENT_TOOL_LIMIT','AGENT_CONTEXT_LIMIT')}))
             log.info("chat_failure run_id=%s error_type=%s code=%s", rid, type(exc).__name__, code)
         finally:
             safe_usage = {k:v for k,v in (usage or {}).items() if k in ("prompt_tokens","completion_tokens","total_tokens") and isinstance(v,int)}

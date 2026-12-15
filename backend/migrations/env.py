@@ -3,7 +3,9 @@ from alembic import context
 from sqlalchemy.ext.asyncio import create_async_engine
 from app.core.config import Settings
 from app.models.chat import Base
+from app.models import business  # noqa: F401
 import app.models.knowledge  # Register the knowledge schema for migration comparison.
+import app.models.tools
 
 config = context.config
 url = Settings().mysql_url

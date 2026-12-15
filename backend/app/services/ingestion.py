@@ -1,4 +1,4 @@
-"""Bounded offline ingestion of public Markdown and plain text."""
+"""Bounded offline ingestion of public text and PDF evidence."""
 import asyncio
 import hashlib
 import json
@@ -11,6 +11,7 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from app.core.errors import AppError
+from app.adapters.pdf import MinerUAdapter
 
 logger = logging.getLogger(__name__)
 MAX_FILE_BYTES = 20 * 1024 * 1024
@@ -45,14 +46,18 @@ def read_document(path, root):
         resolved, allowed = Path(path).resolve(strict=True), Path(root).resolve(strict=True)
         if not resolved.is_relative_to(allowed) or not resolved.is_file():
             raise AppError("DOCUMENT_PATH_INVALID", "文件必须位于配置的导入根目录内。", 400)
-        if resolved.suffix.lower() not in (".md", ".txt"):
-            raise AppError("DOCUMENT_TYPE_UNSUPPORTED", "当前仅支持 Markdown 与纯文本。", 400)
+        if resolved.suffix.lower() not in (".md", ".txt", ".pdf"):
+            raise AppError("DOCUMENT_TYPE_UNSUPPORTED", "仅支持 Markdown、纯文本与 PDF。", 400)
         with resolved.open("rb") as handle:
             raw = handle.read(MAX_FILE_BYTES + 1)
     except (OSError, RuntimeError, ValueError) as exc:
         raise AppError("DOCUMENT_PATH_INVALID", "文件不存在、不可读取或路径无效。", 400) from exc
     if len(raw) > MAX_FILE_BYTES:
         raise AppError("DOCUMENT_LIMIT_EXCEEDED", "文件超过导入大小限制。", 400)
+    if resolved.suffix.lower() == '.pdf':
+        if not raw.startswith(b'%PDF-'):
+            raise AppError('PDF_INVALID', 'PDF 文件特征无效。', 400)
+        return raw, None, '.pdf'
     try:
         text = raw.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
@@ -164,9 +169,31 @@ def chunk_text(text, markdown, target, maximum, overlap):
     return chunks
 
 
+def chunk_pdf(document, target, maximum, overlap):
+    """Keep PDF page locations separate from generated text line offsets."""
+    chunks = []
+    for block in document.blocks:
+        if block.block_type == 'heading':
+            continue
+        pieces = chunk_text(block.text, block.block_type == 'table', target, maximum, overlap)
+        for piece in pieces:
+            piece.update(chunk_index=len(chunks), heading_path=block.heading_path,
+                line_start=None, line_end=None, page_start=block.page_start, page_end=block.page_end)
+            chunks.append(piece)
+            if len(chunks) > MAX_CHUNKS:
+                raise AppError('DOCUMENT_LIMIT_EXCEEDED', '资料片段数量超过限制。', 400)
+    if not chunks:
+        raise AppError('DOCUMENT_EMPTY', 'PDF 没有有效正文。', 400)
+    for index, chunk in enumerate(chunks):
+        chunk['previous_chunk_id'] = chunks[index - 1]['id'] if index else None
+        chunk['next_chunk_id'] = chunks[index + 1]['id'] if index + 1 < len(chunks) else None
+    return chunks
+
+
 class IngestionService:
-    def __init__(self, repository, embedding, vector, settings):
+    def __init__(self, repository, embedding, vector, settings, pdf_parser=None):
         self.repo, self.embedding, self.vector, self.settings = repository, embedding, vector, settings
+        self.pdf_parser = pdf_parser if pdf_parser is not None else MinerUAdapter(settings)
 
     async def ingest(self, path, source_key, title, source_url=None):
         try:
@@ -178,6 +205,8 @@ class IngestionService:
             "target_chars": self.settings.rag_chunk_target_chars, "max_chars": self.settings.rag_chunk_max_chars,
             "overlap_chars": self.settings.rag_chunk_overlap_chars, "embedding_profile": self.settings.embedding_profile,
             "title": meta.title, "source_url": meta.source_url, "extension": extension}
+        if extension == '.pdf':
+            config.update(self.pdf_parser.fingerprint, cleaner='pdf-blocks-v1', chunker='pdf-block-pages-v1')
         pipeline = sha256(json.dumps(config, sort_keys=True, ensure_ascii=False).encode())
         await self.repo.recover_expired()
         result = await self.repo.begin_import(meta.source_key, meta.title, meta.source_url, sha256(raw), pipeline, config)
@@ -186,11 +215,18 @@ class IngestionService:
         version_id = result["version_id"]
         try:
             async with asyncio.timeout(self.settings.rag_import_timeout_seconds):
-                chunks = chunk_text(text, extension == ".md", self.settings.rag_chunk_target_chars,
-                    self.settings.rag_chunk_max_chars, self.settings.rag_chunk_overlap_chars)
                 data_dir = Path(self.settings.rag_data_dir) / "versions" / version_id
                 data_dir.mkdir(parents=True, exist_ok=False)
                 (data_dir / ("source" + extension)).write_bytes(raw)
+                if extension == '.pdf':
+                    document = await self.pdf_parser.parse(data_dir / 'source.pdf', data_dir / 'mineru')
+                    (data_dir / 'parsed.json').write_text(document.model_dump_json(indent=2), encoding='utf-8')
+                    text = '\n\n'.join(block.text for block in document.blocks)
+                    chunks = chunk_pdf(document, self.settings.rag_chunk_target_chars,
+                        self.settings.rag_chunk_max_chars, self.settings.rag_chunk_overlap_chars)
+                else:
+                    chunks = chunk_text(text, extension == ".md", self.settings.rag_chunk_target_chars,
+                        self.settings.rag_chunk_max_chars, self.settings.rag_chunk_overlap_chars)
                 (data_dir / "parsed.txt").write_text(text, encoding="utf-8")
                 await self.repo.store_chunks(version_id, chunks)
                 records = await self.repo.version_chunks(version_id)

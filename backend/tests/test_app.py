@@ -14,7 +14,7 @@ def test_health_endpoint_reports_service_status():
     assert response.json()["data"]["status"] == "ok"
 
 
-def test_reservation_confirmation_is_idempotent():
+def test_legacy_reservation_body_cannot_bypass_preview():
     payload = {
         "venue_id": "gym-a",
         "date": "2026-12-10",
@@ -24,9 +24,8 @@ def test_reservation_confirmation_is_idempotent():
     }
     first = client.post("/api/v1/reservations/confirm", json=payload)
     second = client.post("/api/v1/reservations/confirm", json=payload)
-    assert first.status_code == 200
-    assert second.status_code == 200
-    assert first.json()["data"]["reservation_id"] == second.json()["data"]["reservation_id"]
+    assert first.status_code == second.status_code == 400
+    assert first.json()['error']['code'] == 'VALIDATION_ERROR'
 
 
 def test_chat_requires_explicit_conversation_and_request_id():
@@ -35,35 +34,13 @@ def test_chat_requires_explicit_conversation_and_request_id():
     assert response.json()["error"]["code"] == "VALIDATION_ERROR"
 
 
-def test_venue_availability_and_preview():
+def test_venues_require_persistent_database():
     venues = client.get("/api/v1/venues")
-    assert venues.status_code == 200
-    venue_id = venues.json()["data"][0]["venue_id"]
-    availability = client.post(
-        f"/api/v1/venues/{venue_id}/availability",
-        json={"date": "2026-12-10"},
-    )
-    assert availability.status_code == 200
-    preview = client.post(
-        "/api/v1/reservations/preview",
-        json={
-            "venue_id": venue_id,
-            "date": "2026-12-10",
-            "start_time": "18:00",
-            "end_time": "19:00",
-        },
-    )
-    assert preview.status_code == 200
-    assert preview.json()["data"]["status"] == "pending_confirmation"
+    assert venues.status_code == 503
+    assert venues.json()['error']['code'] == 'DATABASE_UNAVAILABLE'
 
 
-def test_bill_preview_requires_confirmation_and_is_idempotent():
-    preview = client.post(
-        "/api/v1/bills/preview",
-        json={"bill_type": "facility_fee", "amount": 20, "due_date": "2026-12-31"},
-    )
-    assert preview.status_code == 200
-    assert preview.json()["data"]["status"] == "pending_confirmation"
+def test_legacy_bill_body_cannot_bypass_preview():
     payload = {
         "bill_type": "facility_fee",
         "amount": 20,
@@ -72,8 +49,8 @@ def test_bill_preview_requires_confirmation_and_is_idempotent():
     }
     first = client.post("/api/v1/bills/confirm", json=payload)
     second = client.post("/api/v1/bills/confirm", json=payload)
-    assert first.status_code == second.status_code == 200
-    assert first.json()["data"]["bill_id"] == second.json()["data"]["bill_id"]
+    assert first.status_code == second.status_code == 400
+    assert first.json()['error']['code'] == 'VALIDATION_ERROR'
 
 
 def test_validation_error_uses_stable_error_shape():

@@ -193,6 +193,22 @@ class KnowledgeRepository:
                        KnowledgeDocument.enabled.is_(True), KnowledgeVersion.status.in_(PUBLISHED)))).all()
             return [chunk_view(*row) for row in rows]
 
+    async def active_chunks(self, version_ids, limit):
+        if not version_ids:
+            return []
+        async with self.db.session() as s:
+            rows = (await s.execute(select(KnowledgeChunk, KnowledgeVersion, KnowledgeDocument)
+                .join(KnowledgeVersion, KnowledgeChunk.version_id == KnowledgeVersion.id)
+                .join(KnowledgeDocument, KnowledgeVersion.document_id == KnowledgeDocument.id)
+                .where(KnowledgeVersion.id.in_(version_ids), KnowledgeVersion.status == 'ready',
+                       KnowledgeDocument.knowledge_base_id == self.base_id,
+                       KnowledgeDocument.enabled.is_(True),
+                       KnowledgeDocument.active_version_id == KnowledgeVersion.id)
+                .order_by(KnowledgeVersion.id, KnowledgeChunk.chunk_index).limit(limit + 1))).all()
+            if len(rows) > limit:
+                raise AppError('BM25_CORPUS_LIMIT', '关键词索引超过本机容量限制。', 503)
+            return [chunk_view(*row) for row in rows]
+
     async def chunk(self, chunk_id):
         rows = await self.chunks([chunk_id])
         if not rows:

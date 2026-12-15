@@ -1,6 +1,8 @@
 :root { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #172033; background: #f7f9fc; font-synthesis: none; }
 * { box-sizing: border-box; } body { margin: 0; min-width: 1080px; } button, textarea { font: inherit; }
 .conversation-list { flex: 1; overflow-y: auto; max-height: 55vh; }
+button.nav-item { width:100%; text-align:left; border:0; background:transparent; cursor:pointer; }
+button.nav-item.active { background:#eef1ff; }
 .conversation-item { display: block; width: 100%; padding: 10px 12px; border: 0; border-radius: 7px; background: transparent; text-align: left; color: #667085; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
 .conversation-item:hover, .conversation-item.selected { background: #eef1ff; color: #4f63d9; }
 .history-controls { text-align: center; color: #98a2b3; font-size: 12px; }

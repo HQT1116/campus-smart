@@ -1,141 +1,74 @@
-"""Existing in-memory business demos; not invoked by the chat agent."""
-from datetime import datetime
-from typing import Any, Dict, Optional
-from fastapi import APIRouter, Header, Depends
-from pydantic import BaseModel, Field
-from app.api.chat import user_context
-from app.core.errors import envelope, current_request_id
+"""Thin simulated business API. All mutations enforce preview and explicit consent."""
+from fastapi import APIRouter, Depends, Request, Query
+from app.api.chat import user_context, response
+from app.schemas.tools import AvailabilityArguments, StrictModel
+from app.schemas.business import ReservationPreviewRequest, BillPreviewRequest, ConfirmRequest
 
-router = APIRouter(dependencies=[Depends(user_context)])
-
-def ok(data):
-    return envelope(data=data, request_id=current_request_id.get())
-
-def error(code, message):
-    rid = current_request_id.get()
-    return envelope(request_id=rid, error={"code":code, "message":message, "request_id":rid})
-
-class ReservationRequest(BaseModel):
-    venue_id: str
-    date: str
-    start_time: str
-    end_time: str
-    idempotency_key: str = Field(min_length=1)
+router = APIRouter(prefix='/api/v1')
 
 
-class ChatRequest(BaseModel):
-    message: str = Field(min_length=1)
-    conversation_id: Optional[str] = None
-
-
-class AvailabilityRequest(BaseModel):
+class AvailabilityRequest(StrictModel):
     date: str
 
 
-class ReservationPreviewRequest(BaseModel):
-    venue_id: str
-    date: str
-    start_time: str
-    end_time: str
+@router.get('/venues')
+async def list_venues(request: Request, user=Depends(user_context)):
+    return response(request,(await request.app.state.business.list_venues())['items'])
 
 
-class BillRequest(BaseModel):
-    bill_type: str
-    amount: float = Field(gt=0)
-    due_date: str
-    idempotency_key: Optional[str] = None
+@router.post('/venues/{venue_id}/availability')
+async def availability(venue_id: str, body: AvailabilityRequest, request: Request, user=Depends(user_context)):
+    from pydantic import ValidationError
+    from app.core.errors import AppError
+    try:
+        AvailabilityArguments(venue_id=venue_id,date=body.date)
+    except ValidationError:
+        raise AppError('VALIDATION_ERROR','请输入有效场馆编号和日期。',400) from None
+    return response(request,await request.app.state.business.check_availability(venue_id,body.date))
 
 
-_reservations: Dict[str, Dict[str, Any]] = {}
-_bills: Dict[str, Dict[str, Any]] = {}
-_venues = [
-    {"venue_id": "gym-a", "name": "东区体育馆", "type": "gym"},
-    {"venue_id": "court-b", "name": "网球场 B", "type": "court"},
-]
+@router.get('/reservations')
+async def reservations(request: Request, user=Depends(user_context)):
+    return response(request,(await request.app.state.business.list_reservations(user))['items'])
 
 
+@router.get('/bills')
+async def bills(request: Request, user=Depends(user_context)):
+    return response(request,(await request.app.state.business.list_bills(user))['items'])
 
 
-@router.get("/api/v1/venues")
-def list_venues() -> Dict[str, Any]:
-    return ok(_venues)
+@router.post('/reservations/preview')
+async def preview_reservation(body: ReservationPreviewRequest, request: Request, user=Depends(user_context)):
+    return response(request,await request.app.state.workflow.prepare(user,'reservation',
+        body.model_dump(exclude={'conversation_id'}),body.conversation_id))
 
 
-@router.post("/api/v1/venues/{venue_id}/availability")
-def venue_availability(venue_id: str, request: AvailabilityRequest) -> Dict[str, Any]:
-    if not any(item["venue_id"] == venue_id for item in _venues):
-        return error("VENUE_NOT_FOUND", "场馆不存在")
-    return ok({
-        "venue_id": venue_id,
-        "date": request.date,
-        "slots": [
-            {"start_time": "18:00", "end_time": "19:00", "available": True},
-            {"start_time": "19:00", "end_time": "20:00", "available": True},
-        ],
-    })
+@router.post('/bills/preview')
+async def preview_bill(body: BillPreviewRequest, request: Request, user=Depends(user_context)):
+    return response(request,await request.app.state.workflow.prepare(user,'bill',
+        body.model_dump(exclude={'conversation_id'}),body.conversation_id))
 
 
-@router.post("/api/v1/reservations/preview")
-def preview_reservation(request: ReservationPreviewRequest) -> Dict[str, Any]:
-    if not any(item["venue_id"] == request.venue_id for item in _venues):
-        return error("VENUE_NOT_FOUND", "场馆不存在")
-    return ok({**request.model_dump(), "status": "pending_confirmation"})
+@router.post('/reservations/confirm')
+async def confirm_reservation(body: ConfirmRequest, request: Request, user=Depends(user_context)):
+    return response(request,await request.app.state.workflow.confirm(user,'reservation',body))
 
 
-@router.post("/api/v1/reservations/confirm", response_model=None)
-def confirm_reservation(
-    request: ReservationRequest,
-    x_demo_user_id: str = Header(default="demo-user"),
-) -> Dict[str, Any]:
-    existing = _reservations.get(f"{x_demo_user_id}:{request.idempotency_key}")
-    if existing:
-        return ok(existing)
-    reservation_id = f"res-{len(_reservations) + 1:04d}"
-    result = {
-        "reservation_id": reservation_id,
-        "user_id": x_demo_user_id,
-        "status": "confirmed",
-        "venue_id": request.venue_id,
-        "date": request.date,
-        "start_time": request.start_time,
-        "end_time": request.end_time,
-        "created_at": datetime.utcnow().isoformat() + "Z",
-    }
-    _reservations[f"{x_demo_user_id}:{request.idempotency_key}"] = result
-    return ok(result)
+@router.post('/bills/confirm')
+async def confirm_bill(body: ConfirmRequest, request: Request, user=Depends(user_context)):
+    return response(request,await request.app.state.workflow.confirm(user,'bill',body))
 
 
-@router.get("/api/v1/bills")
-def list_bills(x_demo_user_id: str = Header(default="demo-user")) -> Dict[str, Any]:
-    return ok([bill for bill in _bills.values() if bill["user_id"] == x_demo_user_id])
+@router.get('/business/previews')
+async def previews(request: Request, conversation_id: str | None = Query(default=None,max_length=36), user=Depends(user_context)):
+    return response(request,await request.app.state.workflow.list_previews(user,conversation_id))
 
 
-@router.post("/api/v1/bills/preview")
-def preview_bill(request: BillRequest) -> Dict[str, Any]:
-    return ok({**request.model_dump(exclude={"idempotency_key"}), "status": "pending_confirmation"})
+@router.get('/business/previews/{preview_id}')
+async def get_preview(preview_id: str, request: Request, user=Depends(user_context)):
+    return response(request,await request.app.state.workflow.get(user,preview_id))
 
 
-@router.post("/api/v1/bills/confirm")
-def confirm_bill(
-    request: BillRequest,
-    x_demo_user_id: str = Header(default="demo-user"),
-) -> Dict[str, Any]:
-    if not request.idempotency_key:
-        return error("IDEMPOTENCY_KEY_REQUIRED", "确认创建账单必须提供幂等键")
-    key = f"{x_demo_user_id}:{request.idempotency_key}"
-    existing = _bills.get(key)
-    if existing:
-        return ok(existing)
-    result = {
-        "bill_id": f"bill-{len(_bills) + 1:04d}",
-        "user_id": x_demo_user_id,
-        "bill_type": request.bill_type,
-        "amount": request.amount,
-        "due_date": request.due_date,
-        "status": "created",
-        "created_at": datetime.utcnow().isoformat() + "Z",
-    }
-    _bills[key] = result
-    return ok(result)
-
-
+@router.post('/business/previews/{preview_id}/cancel')
+async def cancel_preview(preview_id: str, request: Request, user=Depends(user_context)):
+    return response(request,await request.app.state.workflow.cancel(user,preview_id))

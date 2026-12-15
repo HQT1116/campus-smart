@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import Literal
 import hashlib
 import json
 import math
@@ -37,6 +38,12 @@ class Settings(BaseSettings):
     redis_socket_timeout_seconds: float = Field(default=1, gt=0)
     checkpoint_interval_seconds: float = Field(default=1, gt=0)
     checkpoint_characters: int = Field(default=1024, ge=1)
+    agent_enabled: bool = False
+    agent_max_steps: int = Field(default=3, ge=1, le=5)
+    agent_max_tool_calls: int = Field(default=4, ge=1, le=8)
+    agent_timeout_seconds: float = Field(default=30, gt=0, le=60)
+    tool_timeout_seconds: float = Field(default=5, gt=0, le=10)
+    tool_result_max_bytes: int = Field(default=12000, ge=256, le=32000)
     rag_enabled: bool = False
     rag_knowledge_base_id: str = "campus-public"
     rag_import_root: Path = ROOT / ".data/rag/import"
@@ -60,6 +67,29 @@ class Settings(BaseSettings):
     rag_timeout_seconds: float = Field(default=12, gt=0)
     rag_import_timeout_seconds: float = Field(default=900, gt=0)
     rag_import_lease_seconds: int = Field(default=960, ge=1)
+    mineru_python: str = ''
+    mineru_timeout_seconds: float = Field(default=300, gt=0)
+    mineru_model_source: Literal['modelscope', 'huggingface', 'local'] = 'modelscope'
+    mineru_model_revision: str = Field(default='local-v1', min_length=1, max_length=128)
+    rag_rewrite_enabled: bool = False
+    rag_rewrite_timeout_seconds: float = Field(default=3, gt=0, le=10)
+    rag_bm25_enabled: bool = False
+    rag_bm25_top_n: int = Field(default=20, ge=1, le=100)
+    rag_bm25_min_score: float = Field(default=1.0, gt=0, allow_inf_nan=False)
+    rag_bm25_min_coverage: float = Field(default=0.5, gt=0, le=1)
+    rag_bm25_timeout_seconds: float = Field(default=3, gt=0, le=10)
+    rag_rerank_enabled: bool = False
+    rag_rerank_top_n: int = Field(default=30, ge=1, le=30)
+    rerank_provider: Literal['http', 'local'] = 'http'
+    rerank_base_url: str = ''
+    rerank_api_key: SecretStr = SecretStr('')
+    rerank_model: str = ''
+    rerank_python: str = ''
+    rerank_model_path: str = ''
+    rerank_timeout_seconds: float = Field(default=3, gt=0, le=10)
+    rerank_startup_timeout_seconds: float = Field(default=60, gt=0, le=120)
+    rag_neighbors_enabled: bool = False
+    rag_neighbor_max_chunks: int = Field(default=10, ge=1, le=10)
 
     @model_validator(mode="after")
     def validate_limits(self):
@@ -77,6 +107,15 @@ class Settings(BaseSettings):
             raise ValueError("RAG_DENSE_TOP_N must be >= RAG_TOP_K")
         if self.rag_import_lease_seconds <= self.rag_import_timeout_seconds:
             raise ValueError("RAG import lease must exceed task timeout")
+        if self.mineru_timeout_seconds >= self.rag_import_timeout_seconds:
+            raise ValueError('MINERU_TIMEOUT_SECONDS must be below RAG_IMPORT_TIMEOUT_SECONDS')
+        if self.rag_rerank_top_n < min(5, self.rag_top_k):
+            raise ValueError('RAG_RERANK_TOP_N must cover seed count')
+        if self.rag_rerank_enabled:
+            if self.rerank_provider == 'http' and not (self.rerank_base_url and self.rerank_model):
+                raise ValueError('HTTP reranking requires RERANK_BASE_URL and RERANK_MODEL')
+            if self.rerank_provider == 'local' and not (self.rerank_python and self.rerank_model_path):
+                raise ValueError('Local reranking requires RERANK_PYTHON and RERANK_MODEL_PATH')
         if self.rag_max_cosine_distance is not None and (not math.isfinite(self.rag_max_cosine_distance) or not 0 <= self.rag_max_cosine_distance <= 2):
             raise ValueError("RAG_MAX_COSINE_DISTANCE must be finite in [0,2]")
         if self.rag_enabled and (not self.embedding_configured or self.rag_max_cosine_distance is None or self.rag_context_max_tokens >= self.input_budget):

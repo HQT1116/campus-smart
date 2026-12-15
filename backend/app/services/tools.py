@@ -1,0 +1,111 @@
+"""Fixed whitelist with strict boundaries, ownership, timeout and durable audit."""
+import asyncio
+import json
+import logging
+from time import monotonic
+
+from pydantic import ValidationError
+
+from app.core.errors import AppError
+from app.schemas.tools import EmptyArguments, AvailabilityArguments
+from app.schemas.business import ReservationSlots, BillSlots, BusinessPreviewResult, ClarificationResult
+
+log = logging.getLogger(__name__)
+REGISTRY = {
+    'list_venues': (EmptyArguments, '查询模拟校园场馆列表和编号。'),
+    'check_availability': (AvailabilityArguments, '查询指定场馆和明确日期的模拟空闲时间；缺参数先追问。'),
+    'list_bills': (EmptyArguments, '仅查询当前用户自己的模拟账单，不接受身份参数。'),
+    'list_reservations': (EmptyArguments, '仅查询当前用户自己的模拟预约。'),
+    'preview_reservation': (ReservationSlots, '保存模拟预约草稿并补全槽位；缺字段返回 missing_fields，齐全时生成待用户按钮确认的预览。支持 gym-a/court-b，单个时段 18:00-19:00 或 19:00-20:00。新预约用 reset=true。不能执行预约。'),
+    'preview_bill': (BillSlots, '保存模拟账单草稿并补全槽位；齐全生成待用户按钮确认的预览。类型 facility_fee/utilities/other，金额最多两位小数，截止日期不得早于当天。新账单用 reset=true。不能创建账单。'),
+}
+
+
+class ToolExecutor:
+    def __init__(self, business, audit, settings, workflow=None):
+        self.business, self.audit, self.settings = business, audit, settings
+        self.workflow = workflow
+
+    def definitions(self):
+        return [{'type': 'function', 'function': {'name': name, 'description': description,
+                 'parameters': schema.model_json_schema()}} for name, (schema, description) in REGISTRY.items()]
+
+    async def execute(self, context, request, emit):
+        name = request.name if request.name in REGISTRY else 'unregistered'
+        permitted = set(REGISTRY[request.name][0].model_fields) if request.name in REGISTRY else set()
+        summary = {'fields': sorted(set(request.arguments) & permitted),
+                   'bytes': len(json.dumps(request.arguments, ensure_ascii=False).encode('utf-8'))}
+        row = await self.audit.start(context, name, summary)  # Never query if audit/authorization fails.
+        started = monotonic()
+        status, code, error_type, result_summary = 'failed', None, None, None
+        failure, result = None, None
+        try:
+            await emit('tool_start', row)
+            if request.name not in REGISTRY:
+                raise AppError('TOOL_NOT_ALLOWED', '该工具未开放。', 400)
+            try:
+                arguments = REGISTRY[request.name][0].model_validate(request.arguments)
+            except ValidationError:
+                raise AppError('TOOL_ARGUMENTS_INVALID', '工具参数不符合要求，请补充场馆和有效日期。', 400) from None
+            async with asyncio.timeout(self.settings.tool_timeout_seconds):
+                if request.name == 'list_venues':
+                    result = await self.business.list_venues()
+                elif request.name == 'check_availability':
+                    result = await self.business.check_availability(arguments.venue_id, arguments.date)
+                elif request.name == 'list_bills':
+                    result = await self.business.list_bills(context.user_id)
+                elif request.name == 'list_reservations':
+                    result = await self.business.list_reservations(context.user_id)
+                else:
+                    if self.workflow is None:
+                        raise AppError('TOOL_DEPENDENCY_ERROR', '校园服务暂时不可用。', 503)
+                    result = await self.workflow.prepare(context.user_id,
+                        'reservation' if request.name == 'preview_reservation' else 'bill',
+                        arguments.model_dump(exclude={'reset'},exclude_none=True),context.conversation_id,
+                        context=context, reset=arguments.reset)
+                    output = ClarificationResult if result.get('status') == 'needs_clarification' else BusinessPreviewResult
+                    result = output.model_validate(result).model_dump()
+            serialized = json.dumps(result, ensure_ascii=False, allow_nan=False)
+            if len(serialized.encode('utf-8')) > self.settings.tool_result_max_bytes:
+                raise AppError('TOOL_RESULT_LIMIT', '查询结果超过本轮容量，请缩小查询范围。', 503)
+            result_summary = {'item_count': len(result.get('items', result.get('slots', [])))}
+            status = 'succeeded'
+        except asyncio.CancelledError:
+            status, code, error_type = 'interrupted', 'TOOL_INTERRUPTED', 'CancelledError'
+            raise
+        except Exception as exc:
+            error_type = type(exc).__name__
+            safe_errors = {
+                'TOOL_NOT_ALLOWED': ('该工具未开放。', 400),
+                'TOOL_ARGUMENTS_INVALID': ('工具参数不符合要求，请补充场馆和有效日期。', 400),
+                'TOOL_RESULT_LIMIT': ('查询结果超过本轮容量，请缩小查询范围。', 503),
+                'VENUE_NOT_FOUND': ('场馆不存在。', 404),
+                'VALIDATION_ERROR': ('业务参数无效，请检查日期、开放时段、类型和金额。',400),
+                'SLOT_UNAVAILABLE': ('该模拟时段已被预约，请选择其他时段。',409),
+            }
+            if isinstance(exc, AppError) and exc.code in safe_errors:
+                message, http_status = safe_errors[exc.code]
+                failure = AppError(exc.code, message, http_status)
+            else:
+                failure = AppError('TOOL_TIMEOUT' if isinstance(exc, TimeoutError) else 'TOOL_DEPENDENCY_ERROR',
+                    '工具查询超时。' if isinstance(exc, TimeoutError) else '校园模拟查询暂时不可用。', 503)
+            code = failure.code
+            status = 'blocked' if code in ('TOOL_NOT_ALLOWED', 'TOOL_ARGUMENTS_INVALID') else 'failed'
+        finally:
+            elapsed = round((monotonic() - started) * 1000)
+            async def finish():
+                async with asyncio.timeout(5):
+                    return await self.audit.finish(context, row['tool_call_id'], status, elapsed,
+                        code=code, error_type=error_type, result_summary=result_summary)
+            cleanup = asyncio.create_task(finish())
+            try:
+                row = await asyncio.shield(cleanup)
+            except asyncio.CancelledError:
+                await cleanup
+                raise
+            log.info('tool_call run_id=%s tool_call_id=%s tool=%s status=%s elapsed_ms=%d error_code=%s error_type=%s',
+                     context.run_id, row['tool_call_id'], name, status, elapsed, code, error_type)
+        await emit('tool_result', row)
+        if failure:
+            raise failure
+        return result

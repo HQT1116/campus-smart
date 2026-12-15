@@ -62,7 +62,10 @@ class ChatRepository:
             rows = list((await s.scalars(q.order_by(Message.seq.desc()).limit(limit+1))).all())
             more = len(rows) > limit
             rows = list(reversed(rows[:limit]))
-            return {"items": [message_view(m) for m in rows], "has_more": more,
+            from app.repositories.tools import ToolRepository
+            tool_rows = await ToolRepository(self.db, self).list_for_runs(user, cid, list({m.run_id for m in rows}), session=s)
+            items = [dict(message_view(m), tool_calls=tool_rows.get(m.run_id, []) if m.role == 'assistant' else []) for m in rows]
+            return {"items": items, "has_more": more,
                     "next_before_seq": rows[0].seq if more and rows else None}
 
     async def snapshot(self, user, rid):
@@ -72,9 +75,12 @@ class ChatRepository:
                 raise AppError("RUN_NOT_FOUND", "运行不存在。", 404)
             await self.owned(s, user, r.conversation_id)
             u, a = await s.get(Message, r.user_message_id), await s.get(Message, r.assistant_message_id)
+            from app.repositories.tools import ToolRepository
+            tool_rows = await ToolRepository(self.db, self).list_for_runs(user, r.conversation_id, [rid], session=s)
             return {"run_id": r.id, "conversation_id": r.conversation_id, "status": r.status,
                     "user_message_id": r.user_message_id, "assistant_message_id": r.assistant_message_id,
-                    "user_message": message_view(u), "assistant_message": message_view(a),
+                    "user_message": dict(message_view(u), tool_calls=[]),
+                    "assistant_message": dict(message_view(a), tool_calls=tool_rows.get(rid, [])),
                     "error_code": r.error_code, "error_message": r.error_message,
                     "usage": r.usage, "model": r.model, "updated_at": timestamp(r.updated_at)}
 

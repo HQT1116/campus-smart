@@ -22,7 +22,9 @@ def test_mysql_offline_schema_and_sqlite_upgrade_downgrade(tmp_path):
     with sqlite3.connect(db) as conn:
         tables={r[0] for r in conn.execute("select name from sqlite_master where type='table'")}
         assert {"messages","chat_runs","conversations", "knowledge_bases", "knowledge_documents",
-                "knowledge_versions", "knowledge_chunks"}.issubset(tables)
+                "knowledge_versions", "knowledge_chunks", "tool_calls", "venues", "business_drafts",
+                "business_previews", "reservations", "bills", "business_events"}.issubset(tables)
+        assert conn.execute('select count(*) from venues').fetchone()[0] == 2
         assert "payload_hash_version" in {r[1] for r in conn.execute("pragma table_info(chat_runs)")}
     migrate(f"sqlite+aiosqlite:///{db}","downgrade","base")
     with sqlite3.connect(db) as conn:

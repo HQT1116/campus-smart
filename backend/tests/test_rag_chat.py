@@ -18,7 +18,7 @@ class Rag:
             "content": "体育馆需要提前一天预约。", "content_hash": "abc",
             "line_start": 2, "line_end": 2, "source_url": None}]
         self.error = None
-    async def retrieve(self, query):
+    async def retrieve(self, query, **kwargs):
         self.calls += 1
         if self.error:
             raise self.error
@@ -219,3 +219,34 @@ def test_rag_configuration_rejects_invalid_limits(fields):
     from pydantic import ValidationError
     with pytest.raises(ValidationError):
         Settings(_env_file=None,**fields)
+
+
+async def test_rewrite_receives_only_owned_completed_history_and_clarification_skips_model(setup):
+    client, model, rag, app, cid = setup
+    await send(client, cid, 'chat')
+    app.state.settings.rag_rewrite_enabled = True
+    captured = []
+    async def retrieve(query, *, history):
+        captured.extend(history)
+        return {'revision': 3, 'items': [], 'needs_clarification': True, 'degraded_steps': ['rewrite_unavailable']}
+    rag.retrieve = retrieve
+    model.inputs.clear()
+    events = records(await send(client, cid))
+    assert captured[0]['role'] == 'user' and captured[0]['content'] == '预约需要提前多久？'
+    assert len(captured) == 2
+    assert events[1]['needs_clarification'] is True
+    assert '具体' in events[2]['content']
+    assert model.inputs == []
+    history = (await client.get(f'/api/v1/conversations/{cid}/messages')).json()['data']['items']
+    assert history[-1]['metadata']['degraded_steps'] == ['rewrite_unavailable']
+
+
+async def test_neighbor_without_selected_seed_is_not_added_to_prompt(setup):
+    client, model, rag, app, cid = setup
+    app.state.settings.rag_neighbors_enabled = True
+    seed = {**rag.items[0], 'content': 'long '*5000}
+    neighbor = {**rag.items[0], 'id': str(uuid4()), 'neighbor_of': seed['id']}
+    rag.items = [seed, neighbor]
+    events = records(await send(client, cid))
+    assert events[-1]['answer_status'] == 'insufficient_evidence'
+    assert not model.inputs

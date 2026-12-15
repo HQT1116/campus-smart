@@ -61,3 +61,21 @@ test('source API retains historical version status and plain content',async()=>{
   assert.equal(chunk.version_status,'retired')
   assert.equal(chunk.content,'<script>untrusted</script>')
 })
+
+test('retrieval degradation survives streaming and malformed flags are rejected',async()=>{
+  setActivePinia(createPinia())
+  globalThis.fetch=async(url)=>{
+    if(String(url).endsWith('/conversations')) return Response.json({data:{conversation_id:'c',title:'new'}})
+    if(String(url).endsWith('/chat/stream')) return new Response(event('accepted',1,{user_message_id:'u',assistant_message_id:'a'})
+      +event('retrieval_result',2,{status:'matched',knowledge_base_revision:2,sources:[source],degraded_steps:['rerank_unavailable']})
+      +event('message_delta',3,{message_id:'a',content:'提前一天。[S1]'})
+      +event('done',4,{message_id:'a',status:'completed',answer_status:'answered',cited_source_ids:['S1']}))
+    return Response.json({data:{items:[],total:0}})
+  }
+  const chat=useChatStore()
+  await chat.sendMessage('怎么预约')
+  assert.deepEqual((chat.messages[1].metadata as unknown as {degraded_steps:string[]}).degraded_steps,['rerank_unavailable'])
+  const { streamChat } = await import('../src/services/api.ts')
+  globalThis.fetch=async()=>new Response(event('retrieval_result',1,{status:'no_evidence',knowledge_base_revision:2,sources:[],degraded_steps:['unknown_step'],needs_clarification:'true'})+event('done',2))
+  await assert.rejects(streamChat('c','key','问题',()=>{},new AbortController().signal),/资料来源格式无效/)
+})

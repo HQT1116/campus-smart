@@ -1,6 +1,6 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
-import { ApiError, createConversation, listConversations, getHistory, getRun, streamChat, type ChatMessage, type Conversation, type AnswerMode } from '../services/api.ts'
+import { ApiError, createConversation, listConversations, getHistory, getRun, streamChat, toolActivity, type ChatMessage, type Conversation, type AnswerMode } from '../services/api.ts'
 
 export const useChatStore = defineStore('chat', () => {
   const conversationId = ref<string>()
@@ -106,9 +106,23 @@ export const useChatStore = defineStore('chat', () => {
           userId = u.id; assistantId = a.id
         }
         const a = messages.value.find(m => m.id === assistantId)
+        if (event.type==='tool_start' || event.type==='tool_result') {
+          if (!accepted || !a) throw new Error('工具事件没有对应消息。')
+          const activity=toolActivity(event)
+          a.tool_calls ??= []
+          const index=a.tool_calls.findIndex(c=>c.tool_call_id===activity.tool_call_id)
+          if (event.type==='tool_start') {
+            if(index>=0) throw new Error('工具调用编号重复。')
+            a.tool_calls.push(activity)
+          } else {
+            if(index<0 || a.tool_calls[index].tool_name!==activity.tool_name || a.tool_calls[index].status!=='running') throw new Error('工具结果没有对应调用。')
+            a.tool_calls[index]=activity
+          }
+        }
         if (event.type === 'retrieval_result') {
           if (!accepted || !a) throw new Error('资料检索没有对应消息。')
           a.metadata = { schema_version:1,answer_mode:'knowledge',answer_status:'pending',knowledge_base_revision:event.knowledge_base_revision!,sources:event.sources!,cited_source_ids:[] }
+          if (event.degraded_steps?.length) a.metadata.degraded_steps = event.degraded_steps
         }
         if (event.type === 'message_delta') {
           if (!accepted || !a || event.message_id !== a.id) throw new Error('聊天文本没有对应消息。')

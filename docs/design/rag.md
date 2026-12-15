@@ -1,6 +1,6 @@
 # RAG 知识库问答技术设计
 
-> 更新日期：2026-12-08。状态：3A 核心代码已落地，验收结果见 [RAG 实施记录](../implementation-rag.md)；在线供应商、真实 MySQL 与质量门槛仍待联调。3B/3C 尚未实现。依据《智能客服.md》中“RAG 知识库构建和检索”的说明、[PRD](../PRD.md) 和 [开发计划](../ROADMAP.md)。
+> 更新日期：2026-12-15。状态：3A 经用户确认可用，3B 真实文本/扫描 PDF 冒烟通过；3C 已接入改写、BM25/RRF、重排与邻块，真实本地模型冒烟通过，在线改写联调遇 MODEL_AUTH_ERROR。正式质量测评与优化后置。验证及限制见 [RAG 实施记录](../implementation-rag.md)。依据《智能客服.md》、[PRD](../PRD.md) 和 [开发计划](../ROADMAP.md)。
 > 已确认：先完成向量检索问答闭环，再补查询改写、BM25/RRF、重排及相邻片段；Embedding 使用在线 API，服务与模型独立配置。其余初始参数为设计建议值，需通过资料样例和评测校准。
 
 ## 1. 目标、边界与分步交付
@@ -13,7 +13,7 @@
 | --- | --- | --- |
 | 3A：向量问答闭环 | Markdown/纯文本导入、清洗切片、在线 Embedding、本地 Chroma、版本去重、资料回答、来源展示和恢复 | 真实资料可检索，引用可核对；无证据和依赖失败处理正确；不据此宣布第三阶段全部完成 |
 | 3B：PDF 与基础 RAG 验收 | MinerU PDF 解析适配、页码映射、文本和扫描样例验证、导入失败恢复 | 补齐 PRD 的 Markdown/PDF 范围，完成基础 RAG 阶段验收 |
-| 3C：检索增强 | 多轮查询改写、BM25、RRF、Cross-Encoder 重排、相邻片段、可选章节摘要索引 | 每项启用前后用固定评测集比较质量、延迟和成本，分别记录实现与验收状态 |
+| 3C：检索增强 | 多轮查询改写、BM25、RRF、Cross-Encoder 重排、相邻片段、可选章节摘要索引 | 先完成各项功能及故障降级回归；功能跑通后统一比较质量、延迟和成本，分别记录实现与评测状态 |
 
 3C 保留《智能客服.md》的完整目标链路，逐项推进。ROADMAP 第三阶段的基础范围在 3A、3B 验收后完成；增强能力单独记录进度，不把接口预留视为已有实现。Word、网页抓取、图像问答、独立 MCP、复杂 Agent 编排、私人知识库和跨会话向量记忆留待后续。
 
@@ -54,7 +54,7 @@ flowchart TD
 | EmbeddingAdapter | 文档批量及查询向量化，校验数量、顺序、维度和数值，独立于聊天模型配置 |
 | VectorStoreAdapter | 索引写入、带知识库和版本过滤的检索、核验与清理，不决定业务权限 |
 | KnowledgeRepository | MySQL 文档、版本、片段、可见状态与知识库 revision |
-| Retriever | 召回、排序、去重和证据选择；后续接入改写、关键词、融合和重排 |
+| Retriever | 有界改写、Dense/BM25 召回、RRF 融合、重排、去重、同版本邻块与证据选择 |
 | RagService | 协调有界固定流程，返回类型化结果，不自由循环调用工具 |
 | AnswerContextBuilder | 统一计算历史、摘要、当前问题与证据预算，构建模型输入 |
 | ChatService | 复用 run、幂等、SSE、检查点、取消与终态事务，保存来源快照 |
@@ -67,7 +67,7 @@ flowchart TD
 
 首版由维护者通过本地导入入口管理公共校园资料，服务端配置固定知识库，例如 `campus-public`。学生只能查询已发布资料，不能通过聊天导入、覆盖或删除。
 
-后续实现提供本地命令模块，输入为文件、稳定的 `source_key`、标题及可选公开来源 URL；输出 `document_id`、`version_id`、状态、片段数及结构化错误。维护操作包括导入、查询状态、失败版本重建和禁用。首版不增加 HTTP 上传或资料管理页面；本文不提供尚不存在的可运行导入命令。
+已提供本地命令模块 `app.cli.knowledge`，输入为文件、稳定的 `source_key`、标题及可选公开来源 URL；输出 `document_id`、`version_id`、状态、片段数及结构化错误。维护操作包括导入、查询状态、失败版本重建和禁用。首版不增加 HTTP 上传或资料管理页面；可运行命令见 [实施与运行说明](../implementation-rag.md)。
 
 `source_key` 由维护者分配，例如 `sports/venue-policy`。同一制度改版沿用该标识，不只凭文件名猜测版本关系。来源 URL 仅作说明，不由导入器或模型自动抓取。
 
@@ -87,7 +87,18 @@ flowchart TD
 
 Markdown/纯文本直接解析，不为 3A 引入 OCR 或额外模型；Markdown 保留标题路径和行号，纯文本保留行号。PDF 由 MinerUAdapter 将所选版本的结构化输出转换成统一契约。界面使用从 1 开始的物理 PDF 页码，保留必要的原始页索引；不将物理页码冒充文件印刷页码。
 
-MinerU 版本、运行模式、模型资源和调用格式在 3B 固定并联调。优先在独立受限进程中解析，建议 300 秒超时并终止超时任务；聊天进程不等待导入。保留表格和公式的文本表达；扫描或表格不可读时报告质量问题，不将空正文、大面积乱码标为成功。
+MinerU 版本、运行模式、模型资源和调用格式按下方 3B 契约固定。解析使用独立进程、300 秒超时并终止超时进程树；聊天进程不等待导入。保留表格和公式的文本表达；扫描或表格不可读时报告质量问题，不将空正文、大面积乱码标为成功。
+
+### 4.1.1 3B 实施契约（2026-12-14）
+
+- 固定本地 MinerU 3.4.5 `pipeline` 后端、`auto` 方法和中文 OCR，使用独立 Python 环境，通过参数数组调用 CLI；不在 FastAPI 进程中加载解析模型，不通过 shell 执行资料内容。主环境仅新增 pypdf 6.x 用于独立进程预检页数和加密状态；不以纯文本提取代替 OCR。
+- `MinerUAdapter.parse(source_path, output_dir)` 返回 Pydantic `ParsedDocument`/`ParsedBlock`。消费该版本 `*_content_list.json`（非 v2 格式），按 `page_idx + 1` 保存物理页码；正文、标题、列表、HTML 表格和公式分别处理。表格转换成纯文本 Markdown，保留完整行、列和表头，公式保留文本。图片型正文无可用文字、空表格、大面积乱码明确失败。
+- 预检拒绝伪装 PDF、加密 PDF、超过 200 页及损坏文件；输出校验拒绝缺失/越界/逆序页码、未知正文结构、不完整 JSON 和超过正文/片段上限。不把解析产物行号当成 PDF 原始行号。
+- PDF 片段按块切分，不跨页合并；继承标题路径，保存 `page_start=page_end`，行号为空。保留跨页的前后片段链接，但本阶段不扩展相邻召回。已有来源 API/SSE 字段兼容，不改变端点或引入上传页面；SQL 已有页码列，无需迁移。
+- 导入先验证根目录/类型/大小，再登记版本、归档原件并解析。解析器、方法、语言、模型资源标识纳入版本指纹；失败标记 failed、保留活动旧版。重复导入跳过解析和 Embedding。原件、原始 MinerU 输出、统一 `parsed.json` 和 `parsed.txt` 保存在版本目录。
+- 新增 `MINERU_PYTHON`、`MINERU_TIMEOUT_SECONDS=300`、`MINERU_MODEL_SOURCE=modelscope`、`MINERU_MODEL_REVISION=local-v1`。未配置/版本不匹配/依赖缺失返回 `PDF_PARSER_NOT_CONFIGURED` 或 `PDF_PARSER_UNAVAILABLE`；格式错误返回 `PDF_PARSE_INVALID`；扫描/表格不可读返回 `PDF_PARSE_QUALITY_FAILED`；超时返回 `DOCUMENT_PARSE_TIMEOUT`。只记录版本 ID、状态、错误类型和耗时，不记录解析正文或供应商完整输出。
+- 解析受单次 300 秒及导入总超时约束；取消和超时终止子进程树（Windows 使用系统进程树终止接口），不得遗留 OCR 任务；输出文件使用唯一版本目录，不跨目录读取。
+- 行为回归使用真实 PDF 容器、受控 MinerU 内容样例和测试子进程；文本 PDF 与扫描 PDF 必须各完成一次真实 MinerU 解析与页码核对，单独记录运行环境。正式 Recall/MRR、回答质量测评仍后置。
 
 ### 4.2 清洗
 
@@ -181,7 +192,7 @@ collection 按知识库与 Embedding 指纹隔离。模型改变需要构建并�
 
 **RRF**：按 chunk_id 融合，`RRF(d) = Σ 1 / (60 + rank_i(d))`，排名从 1 开始。不能直接相加 cosine distance 与 BM25 分数；融合分数也不是概率或证据充分性指标。
 
-**Cross-Encoder 重排**：将原始问题及必要的指代消解信息与候选正文成对评分，最多 30 个候选、建议 3 秒超时，选择最多 5 个种子片段。模型/服务独立配置，分数单独校准；失败回退融合顺序并记录降级。
+**Cross-Encoder 重排**：将本轮检索问题与候选正文成对评分；改写成功时使用指代消解后的问题，否则使用原问题。最多 30 个候选、建议 3 秒超时，选择最多 5 个种子片段。模型/服务独立配置，分数单独校准；失败回退融合顺序并记录降级。
 
 **相邻片段**：每个种子最多扩展前后各 1 块，只允许同文档同版本及相容章节；最多 10 个唯一片段，继续受上下文预算约束。相邻块不继承种子相关性分数，引用指向实际支持答案的片段。
 
@@ -189,9 +200,19 @@ collection 按知识库与 Embedding 指纹隔离。模型改变需要构建并�
 
 基础检索依赖失败报错。混合检索启用后，仅在另一条召回路径有合格证据时允许单路故障降级；两路失败返回依赖错误，两路成功却无证据返回资料不足。BM25-only 和融合后重排的证据门槛需分别用无答案集校准，不能直接复用 cosine distance 门槛，也不能把“存在排名第一的结果”当作足以回答。
 
+### 7.2.1 3C 实施约定（2026-12-15）
+
+- 四项能力分别配置开关，关闭时兼容 3A/3B。从服务端已校验归属的 completed 轮次读取最多 4 轮和已有摘要，限制改写上下文大小；仅有历史时调用一次现有回答模型的独立 JSON 改写方法，最多 256 token、3 秒。严格校验 `rewritten_query`、`needs_clarification`；新增编号、数字或英文实体须出现在用户问题或历史用户消息中。失败使用原问题；要求澄清时直接追问，不生成校园事实。
+- BM25 适配器固定 `cjk-bigram-v1`：中文单字与相邻双字、完整英数编号和小写英文词。Okapi BM25 使用 k1=1.5、b=0.75 和正 IDF。按知识库、Embedding profile、revision、活动版本缓存内存索引；SQL 只加载启用的 ready 活动版本，最多 5 万块/2000 万字符，超限明确降级。构建/评分在有界后台线程执行，3 秒上限；重启从 SQL 重建，无新增表。
+- Dense/BM25 并行，各最多 20 条，按 chunk_id 做 RRF(k=60)，最多 30 块重排。回源校验版本和正文哈希；SQL、权限或索引一致性错误不降级掩盖。证据门槛分开配置：dense 沿用 cosine distance；BM25 使用独立分数和查询词覆盖率，首轮联调值 1.0/0.5 尚未质量校准。重排只改变已过门槛候选顺序，不使未过门槛候选成为证据。单路技术失败且另一路有合格证据才降级，否则报技术错误。
+- 重排支持独立 HTTP `/rerank`（model/query/documents/top_n，results[index,relevance_score]）和独立 Python 本地 Cross-Encoder。HTTP 无重试、3 秒上限，校验完整唯一索引及有限分数；本地使用离线 `BAAI/bge-reranker-base` 和常驻子进程，启动加载最多 60 秒、评分 3 秒，超时杀进程并降级。FastAPI 环境不安装 torch；进程协议使用受限 JSON，不记录正文或完整问题。
+- 最多 5 个种子，前后各 1 块，最多 10 个唯一片段。邻块必须属于同一活动版本、同文档、同标题路径且索引相邻，校验正文哈希，不递归扩展。最终证据仍按完整包装后的 token 预算选择，种子未入选时其邻块不能独立入选。
+- SSE 保留原来源字段，增加可选 `needs_clarification`，`degraded_steps` 为固定枚举；metadata 保存实际来源及非空降级列表。问题、分数和详细计时仅内部流转；不新增端点或迁移。
+- 本轮完成行为测试、真实本地模型冒烟和链路回归；正式质量测评与门槛优化后置。章节摘要仍是可选后续项。
+
 ### 7.3 RetrievalResult
 
-> 实现状态（2026-12-08）：下表是 3C 目标形态。3A 已实现的 `RetrievalResult`（`backend/app/schemas/knowledge.py`）只发送子集：`status`、`knowledge_base_revision`、`sources`、`degraded_steps`；`original_query`、`retrieval_query`、`items`、`timings_ms` 与混合检索/重排相关的枚举值尚未实现。
+> 实现状态（2026-12-15）：对外 RetrievalResult 保留 status、knowledge_base_revision、sources、degraded_steps；服务内部补充 original_query、retrieval_query、items、timings_ms。SSE 不传问题或内部候选分数。needs_clarification 仅在需要澄清时向客户端发送。
 
 | 字段 | 约定 |
 | --- | --- |
@@ -290,7 +311,8 @@ accepted 后显示正在检索，retrieval_result 后显示证据卡片，点击
 | 场景 | 错误/状态 | 行为 |
 | --- | --- | --- |
 | 类型、编码或大小非法 | DOCUMENT_TYPE_UNSUPPORTED / DOCUMENT_ENCODING_INVALID / DOCUMENT_LIMIT_EXCEEDED | 导入失败，不改变可见版本 |
-| 空正文、解析失败/超时 | DOCUMENT_EMPTY / DOCUMENT_PARSE_FAILED / DOCUMENT_PARSE_TIMEOUT | 脱敏记录，不发布半成品 |
+| 空正文、解析失败/超时 | DOCUMENT_EMPTY / PDF_PARSE_INVALID / PDF_PARSE_QUALITY_FAILED / DOCUMENT_PARSE_TIMEOUT | 脱敏记录，不发布半成品 |
+| PDF 容器无效/加密、解析器配置或依赖不可用 | PDF_INVALID / PDF_ENCRYPTED / PDF_PARSER_NOT_CONFIGURED / PDF_PARSER_UNAVAILABLE | 不发布，保持旧版本可见 |
 | RAG 未启用或缺少配置 | RAG_NOT_CONFIGURED | SSE 前 503，不开始生成 |
 | 已配置但没有有效资料 | no_evidence | 明确资料不足，不视为依赖故障 |
 | 向量化认证、超时、限流、非法响应 | EMBEDDING_AUTH_ERROR / EMBEDDING_TIMEOUT / EMBEDDING_RATE_LIMITED / EMBEDDING_RESPONSE_INVALID | 导入失败或聊天 failed/error |
@@ -309,7 +331,7 @@ HTTP 前参数错误 400、资源 404、冲突 409、依赖配置或不可用 50
 
 ## 11. 配置与观测
 
-3A 配置已加入 Settings 与 `.env.example`；3C 开关、重排和 MinerU 配置仍待对应步骤接入。首个在线向量适配器使用 OpenAI 兼容 Embedding 协议。真实密钥只放本地 `.env`。
+3A、3B 与 3C 配置均已加入 Settings 与 `.env.example`。首个在线向量适配器使用 OpenAI 兼容 Embedding 协议。真实密钥只放本地 `.env`。
 
 | 配置 | 初始约定 |
 | --- | --- |
@@ -327,7 +349,13 @@ HTTP 前参数错误 400、资源 404、冲突 409、依赖配置或不可用 50
 | RAG_CONTEXT_MAX_TOKENS / RAG_TIMEOUT_SECONDS | 2400 / 12，受总预算约束 |
 | RAG_REWRITE_ENABLED / RAG_BM25_ENABLED / RAG_RERANK_ENABLED | 默认 false，对应功能验收后开启 |
 | RERANK_BASE_URL / RERANK_API_KEY / RERANK_MODEL | 3C 重排启用时独立配置 |
-| MINERU_* | 3B 固定运行模式后定义准确配置，不预写未经联调的命令 |
+| RAG_REWRITE_TIMEOUT_SECONDS / RAG_BM25_TIMEOUT_SECONDS | 3 / 3 秒，受检索总预算限制 |
+| RAG_BM25_TOP_N / RAG_BM25_MIN_SCORE / RAG_BM25_MIN_COVERAGE | 20 / 1.0 / 0.5，功能值待质量校准 |
+| RERANK_PROVIDER / RERANK_PYTHON / RERANK_MODEL_PATH | http 或 local；本地独立环境/离线模型目录 |
+| RAG_RERANK_TOP_N / RERANK_TIMEOUT_SECONDS / RERANK_STARTUP_TIMEOUT_SECONDS | 30 / 3 / 60，启动加载不计聊天请求 |
+| RAG_NEIGHBORS_ENABLED / RAG_NEIGHBOR_MAX_CHUNKS | false / 10，最多 5 个种子且只扩一层 |
+| MINERU_PYTHON / MINERU_TIMEOUT_SECONDS | 独立 MinerU 3.4.5 Python 路径 / 300 秒，必须小于导入总超时 |
+| MINERU_MODEL_SOURCE / MINERU_MODEL_REVISION | modelscope / local-v1，更换模型资源时更新标识 |
 
 启动校验重叠小于目标且目标不大于上限、top_n 不小于 top_k、证据预算小于总输入预算、启用能力存在适配器及有限有效的距离门槛。RAG 关闭时，缺少 Embedding 配置不能阻止普通聊天。
 
@@ -386,11 +414,11 @@ HTTP 前参数错误 400、资源 404、冲突 409、依赖配置或不可用 50
 3. 实现文本导入、版本发布、在线 Embedding、本地索引与独立检索，校准门槛。
 4. 接入统一预算、资料回答、引用校验和 metadata，再接前端模式与来源卡片，完成 3A。
 5. 接入 MinerU PDF 与位置映射，完成 3B 和基础 RAG 验收。
-6. 依次增加改写、BM25/RRF、重排和邻接扩展，每步记录评测；章节摘要按实际缺陷决定。
+6. 依次增加改写、BM25/RRF、重排和邻接扩展，逐步完成行为验证；按用户决定，功能跑通后统一做正式质量测评与优化，章节摘要按实际缺陷决定。
 
 现有实现的定向改动包括：ChatRequest 和 streamChat 增加模式；仓储增加指纹方案版本并兼容旧键；MemoryService 拆出最终预算组装；ChatService 接入固定 RAG 流程、元数据与检索事件；TypeScript 历史/快照接收 metadata。预约、账单和自由 Agent 循环不在本次设计改动范围。
 
-本文已核对现有聊天路由、服务、预算、Message.metadata 和前端 SSE 白名单。3A 已固定 chromadb==1.5.9；MinerU 待 3B 接入时按实际版本核验：
+本文已核对现有聊天路由、服务、预算、Message.metadata 和前端 SSE 白名单。3A 固定 chromadb==1.5.9；3B 固定 mineru[pipeline]==3.4.5，并按该版本 wheel 内 CLI 和内容输出结构核验：
 
 - [Chroma collection 配置与距离](https://docs.trychroma.com/docs/collections/configure)
 - [Chroma 官方仓库](https://github.com/chroma-core/chroma)
