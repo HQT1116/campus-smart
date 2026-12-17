@@ -1,76 +1,86 @@
 # 新会话开发交接
 
-更新日期：2026-12-16。适用工作区 D:/study file/实习文件/校园智能服务平台。此文记录交接时的事实和已确认的下一步，不代替下一模块详细设计。
+更新日期：2026-12-17，Asia/Shanghai。**下一模块是三级记忆；路由、四专业 Agent、M1 与 M2a 已实现。** 适用工作区为 D:/study file/实习文件/校园智能服务平台。本轮仅整理文档，全部未提交改动保留，核查见 [审计记录](documentation-audit.md)。
 
-## 下一步与用户选择
+## 下一步与已确认方向
 
-用户已明确选择 **意图识别与自动路由，减少手动选择“普通对话 / 校园资料 / 校园服务”**，并补充要求先实现路由，单意图交给单 Agent，多意图交给多 Agent，专业 Agent 和多 Agent 执行部分后续实现。已完成指定文档和代码核对，形成 [路由设计草案](design/intent-routing.md)，尚未开始行为实现。当前没有意图分类服务、auto 模式或自动路由 API；不要把原始设想中的三路融合、70% 权重、0.5 阈值视为已确定方案。
+用户本轮已确定三级记忆规则：未压缩的 completed 消息达到或超过 15 条，严格提取最早 5 条，LLM 摘要成功写入私人向量库并最终 SQL 提交后退出工作记忆；MySQL 原始历史保留。“条”按单条 user/assistant 消息计数，允许跨问答边界。偏好随压缩由模型自动总结，无需询问；Planner 和四专业 Agent 初始只见未压缩原文，情景/偏好必须主动 search_memory 才可见，不默认注入。其他技术细节用户授权开发者决定。
 
-2026-12-16 草案建议：先提供独立路由决策接口，按 general/knowledge/venue/billing 识别意图，使用严格简单表达规则 + 一次 LLM 多标签分类，返回 single_agent/multi_agent/clarification 和静态目标 Agent，不执行 Agent 或业务工具。接口接入范围、目录与算法均待用户审阅，不能当作已批准或已实现方案。技术草案已同步 PRD 和 ROADMAP；当前修改仅限文档，未提交 Git，原有未提交改动保留。
+已完成 [技术方案](design/three-level-memory.md) 与 [开发计划](superpowers/plans/2026-12-17-three-level-memory.md)，**本轮只写文档，代码未实现**。后续按计划推进存储/工作边界→压缩与自动偏好→主动检索→各模式/Planner/专业接入→管理界面与验收。原准备页的待定问题已由本次方案替代，不再把旧 12 条摘要策略当新方案；旧代码仍按下方现状运行。
 
-正式 RAG 质量测评、门槛校准与优化按用户决定继续后置。新增模块仍需行为测试及必要功能联调。复杂多 Agent/Orchestrator、MCP 独立服务、arXiv、用户画像和跨会话向量记忆均未实现，也没有在此次交接中扩展授权范围。
+用户已经确认：Planner 规划/分配，子任务并行，批后由 Planner 评估，必要时有界重规划，最终由 Planner 合并；一个子任务失败保留其他成功结果并明确失败事项，停止时取消未完成工作。Agent 通过结构化字段交换动作、观测、结果和证据，不返回完整思维链。业务先预览，再由用户逐项独立 HTTP 确认并使用幂等键。这些规则无需再次询问。
 
-## 当前可复用的实现
+## 当前实现和运行状态
 
-| 能力 | 实现与边界 |
+| 项目 | 当前事实与边界 |
 | --- | --- |
-| 架构 | FastAPI 模块化单体 + Vue 3/TypeScript；未使用 LangChain/LangGraph 编排 |
-| 模式 | 客户端显式传 answer_mode=chat|knowledge|tools，默认 chat；当前每次运行只走一条链路 |
-| 聊天与记忆 | MySQL 保存原文、运行和会话内滚动摘要；Redis 缓存 completed 近期轮次/摘要；无跨会话向量记忆或画像 |
-| RAG | 维护 CLI 导入 Markdown/TXT/PDF，PDF 用独立 MinerU；SQL 版本与正文，Chroma 向量，在线改写、BM25/RRF、独立本地/HTTP 重排、同标题路径邻块、来源恢复 |
-| 查询/预览 Agent | 六项静态工具：list_venues/check_availability/list_bills/list_reservations/preview_reservation/preview_bill；Schema、身份、审计、步数/次数/超时约束 |
-| 业务 | SQL 草稿、多轮槽位、10 分钟预览；用户按钮独立确认，幂等写入；两个演示场馆与两个单独时段，无真实支付或校园系统 |
-| 身份 | 仅 APP_ENV=development 接受 X-Demo-User-Id，默认 demo-user；其它环境 AUTH_REQUIRED；正式登录/JWT/User 表未实现 |
-| 前端 | 单 /workbench 路由，三种模式手选，预约/账单为页面分区；?conversation= 和 localStorage 恢复会话 |
-| 交付 | 默认 Docker 栈构建、空卷迁移/运行及恢复已验收；local-rag Linux 镜像下载受阻，尚未验收 |
+| 架构 | FastAPI 模块化单体 + Vue 3/TypeScript；没有 LangChain/LangGraph 编排依赖 |
+| 模式 | chat/knowledge/tools/auto，默认 chat；auto 单目标直接执行，多目标按开关选择拆分、M1 或 M2a |
+| 路由 | POST /api/v1/intent/route，严格简单表达规则 + 一次 LLM 多标签分类，general/knowledge/venue/billing；独立接口只决策，execution_status=not_dispatched，不建运行/消息/预览 |
+| M1 | 一次 Planner、2–4 个独立任务、默认并发 2、确定性汇总、metadata v3 |
+| M2a | Planner 首规/批后复评/最终合并、有界重规划、共享结构化 ReAct、跨批可信输出绑定、metadata v4、步骤审计 |
+| 默认 M2a 预算 | 最多 3 个执行批、8 个任务、每批 4 个、并发 2；每任务 4 个决策（含 finish）、2 次检索；整轮 16 个动作、40 次实际模型请求 |
+| 工作记忆 | MySQL 全部消息/运行/会话内滚动摘要；Redis 缓存 completed 近期完整轮次及摘要；M1/M2a 一轮一个不可变快照 |
+| RAG | Markdown/TXT/PDF 维护 CLI，PDF 经独立 MinerU；SQL 正文/版本、Chroma 公共向量、改写/BM25/RRF/重排/邻块与来源恢复 |
+| 工具与业务 | 六项静态查询/预览工具，Schema/白名单/身份/权限/审计/预算；SQL 模拟草稿、10 分钟预览、独立幂等确认；无 confirm_* 模型工具、真实支付或校园系统 |
+| 身份 | development 接受 X-Demo-User-Id，默认 demo-user；其他环境 AUTH_REQUIRED；无 User 表/正式登录/JWT |
+| 前端 | 单 /workbench，业务为页面分区；query/localStorage 恢复；支持 v1–v4 历史与快照 |
+| 未实现 | 跨会话情景/用户偏好、MCP/arXiv、M2b 同批任意 DAG/同域多笔预览、动态 Skill、后台任务队列 |
 
-本机功能设置：RAG、改写、BM25、重排、邻块和 Agent 均开启，重排 provider=local；cosine distance 功能门槛 0.7，证据预算 2400（UTF-8 保守估算），尚未正式质量校准。Settings 与 .env.example 默认关闭增强，不能把本机开关当作所有安装的默认值。模型名/服务地址和密钥由配置决定，LLM 与 Embedding 独立；不在文档复制真实密钥。
+**默认值与本机状态分开记录。** Settings/.env.example 的 INTENT_ENABLED、AGENT_ENABLED、RAG_ENABLED、MULTI_AGENT_ENABLED、PLANNER_LOOP_ENABLED 默认 false，总超时/租约默认 120/150 秒。本次只读检查时用户当前 .env 中这五项均为 true，CHAT_TOTAL_TIMEOUT_SECONDS=300、RUN_LEASE_SECONDS=330、RUNTIME_INPUT_MAX_TOKENS=24000，本地重排 provider=local。用户反馈简单试用“应该是没有问题的”；这是用户反馈，不等同于结构化的真实模型语义、浏览器或全依赖并发验收。本轮未修改配置、调用模型或重启服务，磁盘配置检查不证明现有进程加载状态。
 
-## 新模块开始前的决策与实现顺序
+多目标分支：MULTI_AGENT_ENABLED=false 提示拆分、零子任务；true 且 PLANNER_LOOP_ENABLED=false 用 M1；两者 true 用 M2a。澄清不执行；独立路由接口始终不调度。能力缺依赖时返回结构化错误，不默默改派普通聊天。三路融合、70% 权重和 0.5 阈值没有实现；当前路由 0.70 是待校准开发门槛。
 
-1. 阅读 AGENTS.md、ROADMAP、PRD、聊天/API/RAG/Agent 设计，检查 git status。
-2. 先形成意图路由设计并更新 PRD：决定自动入口的协议、类型化输出、歧义/多意图追问、模型失败行为、手动模式覆盖规则、预算与可观测字段。哪些方案需用户选择在此时澄清，不先写死三路权重。
-3. 路由保持服务层策略和适配器边界。若选择独立决策接口，本轮不执行现有三条链路；若同时接入聊天 auto，必须同步 ChatRequest、TypeScript 校验、前端状态、持久化与幂等指纹。数据库变更只通过 Alembic。
-4. 路由推断不应改变身份、工具白名单或确认权限。资料模式故障不能偷偷改成无来源的校园事实答复，文字“确认”不得因自动路由获得写权限；涉及澄清时不擅自创建业务结果。
-5. 按 AGENTS.md 先写失败测试，覆盖正常、歧义/参数、权限、外部依赖失败、显式模式兼容、幂等与写边界。运行后端/前端测试和构建，必要时使用独立数据做小规模真实功能验收；不顺带启动正式质量测评。
-6. 完成后更新 ROADMAP、现行模块设计、实施证据和本交接入口。
+## 数据库与迁移
 
-上述是开发检查点。设计草案已包含候选 API、路由策略、预算、失败行为和测试清单，尚未确定最终 API 增量或路由算法。当前聊天接口仍只有三种显式模式，不要直接以未经实现的 auto 调用现有后端，也不要调用草案中的候选路由端点。
+代码与本机开发库均为 **0006_agent_steps (head)**，本轮只读 alembic current 已确认；无需因切换会话重复迁移。其他环境启动新后端前先核对并升级 head，即使关闭 M2a，新 ORM 也读取 step_no。
 
-## 主要代码入口
+2026-12-17 已按授权从 0005 备份并升级到 0006。备份：.data/migrations/20261217-144030-before-0006/database.sql，124041 字节，SHA256：b513acd5c5cbc665a2c74be1e265abf53f7695363effb87aec64500bb55bbe44。manifest 保存迁移前后表计数、原字段哈希与备份哈希；15 张旧表行数一致，14 张非版本表原字段哈希一致，0001–0005 未改。备份完整性已核对，未做整库恢复演练。
 
-| 关注点 | 文件 |
+首次升级遇到 MySQL 3780：新表排序规则不匹配且部分 DDL 已提交。0006 已修正为 InnoDB/utf8mb4/utf8mb4_bin，并验证部分 DDL 重入。不要 stamp、关闭外键、重建库或修改旧表绕过。详细命令和独立 MySQL 回归见 [M2a 实施记录](implementation-planner-react.md)。新记忆结构只能通过后续 Alembic 迁移，编码前再次核对 head 再定编号。
+
+## 记忆开发代码入口
+
+| 关注点 | 文件与注意事项 |
 | --- | --- |
-| 应用装配/配置 | [main.py](../backend/app/main.py)、[config.py](../backend/app/core/config.py) |
-| 聊天入参/身份 | [api/chat.py](../backend/app/api/chat.py) 中 ChatRequest、user_context |
-| 模式分发/运行终态/SSE | [services/chat.py](../backend/app/services/chat.py) 中 ChatService.accept/_produce/events |
-| 幂等与状态保存 | [repositories/chat.py](../backend/app/repositories/chat.py)；payload_hash_version 当前为 2，包含会话、模式和文本 |
-| 历史/摘要/不同模式的提示与预算 | [services/memory.py](../backend/app/services/memory.py) |
-| 真实模型/改写/工具决策 | [adapters/llm.py](../backend/app/adapters/llm.py) |
-| RAG 固定流程 | [services/rag.py](../backend/app/services/rag.py)、[services/retrieval.py](../backend/app/services/retrieval.py)、[adapters/lexical.py](../backend/app/adapters/lexical.py) |
-| 工具执行与最终文本保护 | [services/agent.py](../backend/app/services/agent.py)、[services/tools.py](../backend/app/services/tools.py) |
-| 业务写边界 | [services/workflow.py](../backend/app/services/workflow.py)、[schemas/business.py](../backend/app/schemas/business.py) |
-| 前端模式和事件 | [services/api.ts](../frontend/src/services/api.ts)、[stores/chat.ts](../frontend/src/stores/chat.ts)、[WorkbenchView.vue](../frontend/src/views/WorkbenchView.vue) |
+| 当前上下文/摘要 | [services/memory.py](../backend/app/services/memory.py)：prepare/build/build_knowledge/retrieval_history，_load/_summary，以及提交后 refresh |
+| 快照 | [schemas/orchestration.py](../backend/app/schemas/orchestration.py)：冻结 PreparedMemory，context_version/summary_text/rows，materialize 返回独立数据 |
+| 路由上下文 | [services/intent.py](../backend/app/services/intent.py)：单独读取摘要和最多 8 条 completed 消息，不使用 PreparedMemory、不写摘要；新方案路由只读未压缩原文，不召回长期 |
+| 生命周期/幂等 | [services/chat.py](../backend/app/services/chat.py)、[repositories/chat.py](../backend/app/repositories/chat.py)；payload_hash_version=2，GET 恢复不重放 |
+| 编排 | [M1](../backend/app/services/orchestration.py)、[M2a](../backend/app/services/planner_loop_orchestration.py)：父运行 prepare 一次，worker 共享，协调者提交后发事件 |
+| Planner/ReAct/预算 | [planner_loop.py](../backend/app/services/planner_loop.py)、[react_runtime.py](../backend/app/services/react_runtime.py)、[run_budget.py](../backend/app/services/run_budget.py)、[agent_runtime.py](../backend/app/adapters/agent_runtime.py) |
+| 协议/投影 | [planner_loop.py](../backend/app/schemas/planner_loop.py)、[agent_runtime.py](../backend/app/schemas/agent_runtime.py)、[chat_metadata.py](../backend/app/schemas/chat_metadata.py)、[planner_public.py](../backend/app/schemas/planner_public.py)；内部记忆不能直接混入公开证据/SSE |
+| 兼容解码 | chat_metadata.py 为 v1–v4 总入口；orchestration.py 的旧函数只覆盖 v1–v3 是分层保留，不因名称相同当成漏实现 |
+| 存储 | [models/chat.py](../backend/app/models/chat.py)、[adapters/memory.py](../backend/app/adapters/memory.py)、[adapters/vector.py](../backend/app/adapters/vector.py)；Chroma 当前只存公共 RAG，私人记忆需隔离 |
+| 业务边界 | [services/tools.py](../backend/app/services/tools.py)、[services/workflow.py](../backend/app/services/workflow.py)；历史记忆不能代替实时查询、可信绑定或明确确认 |
+| 前端 | [services/api.ts](../frontend/src/services/api.ts)、[stores/chat.ts](../frontend/src/stores/chat.ts)、[WorkbenchView.vue](../frontend/src/views/WorkbenchView.vue)；无偏好/记忆管理界面 |
 
-## 运行和验证基线
+当前默认缓存最多 16 条消息，保留最近 4 轮原文；未摘要 completed 消息达到 12 条或保守估算 6000 token 时考虑摘要，需有超出最近 8 条的可压缩消息；每次最多压缩 32 条旧消息并保留完整轮次。TTL 1800 秒。会话摘要不等于跨会话情景记录。
 
-日常为本地 Conda campus-smart、本地 Node、本机 MySQL、已有 Docker Redis；位置以 .env 为准。Python 命令使用 D:/condaenv/campus-smart/python.exe -s，避免本机 user-site 包覆盖；Windows 启用本地重排时单 worker、无 --reload。CLI 维护本地 Chroma 前停止所有打开同一目录的后端。迁移 head 为 0004_business，应用不自动建表。安装/启动命令见根 README，容器路径见 deployment.md。不要为了加功能重建现有库或覆盖 .env。
+新方案已明确上述生命周期、私人索引、补偿、预算、模式和管理 API/UI，见 [技术方案](design/three-level-memory.md)。当前实现仍为上段旧策略；新迁移暂定 0007，编码前核对实际 head，本轮未查询或升级数据库。
 
-2026-12-15 文档核查时重新回归：Linux 当前源码 **272 passed / 2 skipped / 7 warnings，59.35 秒**，前端 **23 passed**、TypeScript/生产构建通过（Vite 7.47 秒）。此前在线修复还运行过 Windows Agent/业务 SSE 定向 **12 passed**。Linux 跳过未配置的两个专用依赖用例，专用真实 MySQL/Redis 在阶段 6 另有 **2 passed**。阶段历史数字不代表每轮都跑同一套用例；核查修正与本轮命令见 [文档核查记录](documentation-audit.md)。
+## 验证基线及限制
 
-真实在线功能验收：**9 组场景、15 次实际响应及内容核对通过**，使用真实 LLM/Embedding、BM25、Chroma、本地重排和独立 MySQL/Redis。覆盖普通 SSE、RAG 追问、查询、多轮预览、文字不确认、独立确认、幂等/隔离、确认后自然语言查询、后端重启及新检索；不包含长对话在线摘要、正式质量评测或真实浏览器到供应商的整条链路。阶段 5 浏览器场景使用受控依赖，不能拼成一次全真浏览器验收。细节见 [在线记录](implementation-online.md)。
+最近代码验证来自 2026-12-17 迁移修正收尾，**不是本轮文档整理重新运行**：
 
-最终运行 campus-online-8a258ac33f；原始报告在 .data/online-smoke/，属于本机忽略产物。此前 MODEL_AUTH_ERROR、欠费 402 和首轮内部 DSML 标记失败保留为历史；用户充值后完整复验通过。源码已修复跨流式增量标记泄漏；交接前未重启用户现有 8000 后端，也未重建默认 Docker 镜像，不能把旧运行实例当作已加载最新代码。下次启动/构建后生效。
+- 后端 **540 passed / 4 skipped / 7 warnings，113.09 秒**，使用现有依赖镜像、源码只读、禁网。4 项跳过为原 MySQL/Redis 2 项及新 MySQL 迁移 2 项。
+- 新迁移 2 项另在独立真实 MySQL 库运行，**2 passed，106.79 秒**，临时库已删除；这不是新编排业务并发验收。
+- 前端 **42 passed**，vue-tsc/生产构建通过；保留既有 Vite 大 chunk 提示。
+- M2a 集成使用真实 SDK + HTTP 替身 + ASGI SSE + 隔离 Alembic SQL，覆盖跨批预览、部分失败、断线、合并降级、持久化成果恢复、GET 零执行。命令与修复见 [实施记录](implementation-planner-react.md)。
 
-后续修改按 README 运行回归；新增在线请求会产生费用，沿用用户授权范围及独立验收方式。不要仅为重开会话就重新调用整套付费模型，也不要把 /health=ok 当作模型可用证明。
+路由真实模型 7 场景、单目标 Agent 真实模型 9 场景、2026-12-15 在线 9 组/15 次响应各属于当时阶段，不能合成 M2a 全真链路验收。用户简单试用反馈已另记；M2a 正式语义/引用忠实度、浏览器、新编排专用业务 MySQL/Redis 并发、交付镜像重建、正式 RAG 质量测评仍单列。旧 Docker 镜像没有随源码更新自动重建。
 
-## 工作区与交付边界
+本轮依据源码、Schema、安全配置摘要、alembic current 和已有记录核查，未执行应用测试/构建、迁移、付费调用或浏览器验收。文档检查结果见 [审计记录](documentation-audit.md)。
 
-- 分支为 codex/phase6-delivery；本轮结束时有前期交付、启动兼容、在线修复和文档整理的未提交改动/新文件，尚未创建提交。新会话可读取相同工作区；不要 reset、清理未跟踪文件或把它们当成无关残留。
-- 当前可用于同一工作区继续开发；这不等于已有 Git 提交可供另一台机器完整拉取。跨机器需另行保存/提交已审阅文件并配置依赖，.env/数据/模型不随仓库交付。
-- .data/rag/eval 的旧 demo 标注和脚本仅本机存在；尚未整理为版本化评测资产，不阻塞当前意图路由模块。可交付资料为 demo/knowledge，两份各 3 块的验收结果只属于当时独立导入。
-- 用户保留正式质量测评后置决定；可选 local-rag 镜像、正式认证、压力测试、备份导入演练仍未验收。公开部署必须先完成正式认证。
+## 工作区和开发约束
 
-## 给新会话的开场指令
+- 分支 codex/phase6-delivery；大量前期实现/文档未提交，含未跟踪新文件。不要 reset、clean、覆盖 .env 或删除这些文件。
+- 交接用于同一工作区，没有提交/推送或跨机器完整拉取声明。.env、数据库、模型和 .data 不随仓库交付。备份 manifest 的 .env 哈希是迁移当时记录；用户后续改开关不应误报为迁移破坏配置。
+- 日常本地 Conda campus-smart + Node + 本机 MySQL + 已有 Docker Redis，以 .env 连接为准。Python 用 D:/condaenv/campus-smart/python.exe -s；Windows 本地重排单 worker、无 --reload；维护同一 Chroma 目录前停止占用进程。
+- 不为切换会话自动付费验收、重启服务、提交/推送。按当轮用户任务完成已授权开发；不启用子代理，除非用户后续明确授权。
+- 按 AGENTS 先设计再改跨模块接口；新增后端行为先写失败测试，覆盖正常、参数、权限、外部失败；代码完成后运行后端/前端测试和构建。
+- 正式认证先于公开部署；MCP、M2b、arXiv、正式质量测评和可选 local-rag Linux 镜像单列。
 
-> 请先阅读 智能客服.md、AGENTS.md、docs/HANDOFF.md、docs/ROADMAP.md、docs/PRD.md 和 docs/design/intent-routing.md，并核对相关代码。阶段 1–6 主线和真实在线功能验收已有记录，当前模块按用户选择开发“意图识别与自动路由”。用户要求先做路由，专业 Agent 与多 Agent 执行后续实现；路由草案已经形成，先确认用户是否已审阅接口范围、意图目录和分类方案，不重复从零设计。遵循先文档后跨模块接口、TDD、独立确认/幂等和服务端身份边界，兼容现有 chat/knowledge/tools。正式质量测评与优化继续后置；不要重做已完成模块，保留当前未提交改动，不引入复杂多 Agent/MCP/arXiv，未经我要求不启用子代理。
+## 可复制的新会话开场
+
+> 请阅读 AGENTS.md、docs/HANDOFF.md、docs/design/three-level-memory.md 和 docs/superpowers/plans/2026-12-17-three-level-memory.md，按已写方案开始编码，保留全部未提交改动。用户确定单条 completed 消息达到或超过15条，严格压缩最早5条，长期索引和SQL提交成功后退出工作记忆；原始MySQL历史保留。偏好由模型自动总结，无需询问；Planner/专业Agent初始只见未压缩原文，长期情景/偏好必须主动检索。方案已细化，代码尚未实现，按计划先失败测试再开发。现有源码head为0006，编码前核对编号，不重复迁移现有库；保留预算、用户隔离、部分成功和独立确认边界。不自动付费调用、修改真实.env、升级本机开发库、提交/推送或启用子代理。

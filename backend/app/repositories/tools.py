@@ -5,9 +5,9 @@ from sqlalchemy import select
 
 from app.adapters.database import db_now
 from app.core.errors import AppError
-from app.models.chat import ChatRun
+from app.models.chat import ChatRun, Message
 from app.models.tools import ToolCall
-from app.schemas.tools import ToolActivity
+from app.schemas.tools import ToolActivity, RuntimeToolActivity
 
 
 MESSAGES = {'running': '正在处理模拟校园服务。', 'succeeded': '模拟工具处理完成。',
@@ -15,8 +15,10 @@ MESSAGES = {'running': '正在处理模拟校园服务。', 'succeeded': '模拟
 
 
 def activity(row):
-    return ToolActivity(tool_call_id=row.id, tool_name=row.tool_name, status=row.status,
-                        elapsed_ms=row.elapsed_ms, error_code=row.error_code, message=MESSAGES[row.status]).model_dump()
+    cls = RuntimeToolActivity if row.step_no is not None else ToolActivity
+    extra = {'step_no':row.step_no} if row.step_no is not None else {}
+    return cls(tool_call_id=row.id, tool_name=row.tool_name, status=row.status,
+                        elapsed_ms=row.elapsed_ms, error_code=row.error_code, message=MESSAGES[row.status],task_id=row.task_id,**extra).model_dump()
 
 
 class ToolRepository:
@@ -25,9 +27,27 @@ class ToolRepository:
 
     async def start(self, context, name, summary):
         async with self.db.session() as s, s.begin():
-            await self.chat._live(s, context.user_id, context.conversation_id, context.run_id)
+            _, run, _ = await self.chat._live(s, context.user_id, context.conversation_id, context.run_id)
+            message=await s.get(Message,run.assistant_message_id)
+            metadata=message.message_metadata or {}
+            if context.task_id is not None:
+                if metadata.get('schema_version')==4:
+                    tasks=metadata['tasks']
+                    valid=any(t['assignment']['task_id']==context.task_id and t['status']=='running' for t in tasks)
+                    from app.models.agent_steps import AgentStep
+                    step=await s.scalar(select(AgentStep).where(AgentStep.run_id==context.run_id,
+                        AgentStep.user_id==context.user_id,AgentStep.task_id==context.task_id,
+                        AgentStep.step_no==getattr(context,'step_no',None),AgentStep.status=='running'))
+                    valid=valid and step is not None and step.action_name==name
+                else:
+                    tasks=metadata.get('orchestration',{}).get('tasks',[])
+                    valid=metadata.get('schema_version')==3 and any(t['task_id']==context.task_id and t['status']=='running' for t in tasks)
+                if not valid:
+                    raise AppError('TOOL_TASK_INVALID','工具任务归属无效。',409)
+            elif metadata.get('schema_version') in (3,4):
+                raise AppError('TOOL_TASK_INVALID','工具任务归属无效。',409)
             row = ToolCall(id=str(uuid4()), conversation_id=context.conversation_id, run_id=context.run_id,
-                           user_id=context.user_id, tool_name=name, status='running', arguments_summary=summary,
+                           user_id=context.user_id, task_id=context.task_id, step_no=getattr(context,'step_no',None), tool_name=name, status='running', arguments_summary=summary,
                            elapsed_ms=0)
             s.add(row)
             await s.flush()
@@ -37,12 +57,33 @@ class ToolRepository:
         async with self.db.session() as s, s.begin():
             await self.chat.owned(s, context.user_id, context.conversation_id)
             row = await s.get(ToolCall, identity)
-            if not row or (row.user_id, row.conversation_id, row.run_id) != (context.user_id, context.conversation_id, context.run_id):
+            if not row or (row.user_id, row.conversation_id, row.run_id, row.task_id) != (context.user_id, context.conversation_id, context.run_id, context.task_id):
                 raise AppError('TOOL_CALL_NOT_FOUND', '工具记录不存在。', 404)
             if row.status == 'running':
                 row.status, row.elapsed_ms, row.error_code, row.error_type = status, elapsed, code, error_type
-                row.result_summary, row.finished_at = result_summary, await db_now(s)
+                row.result_summary = {**(row.result_summary or {}),**(result_summary or {})} or None
+                row.finished_at = await db_now(s)
             return activity(row)
+
+    async def list_task_preview_ids(self,user,cid,rid,task_id):
+        async with self.db.session() as s:
+            await self.chat.owned(s,user,cid)
+            rows=(await s.scalars(select(ToolCall).where(ToolCall.user_id==user,ToolCall.conversation_id==cid,
+                ToolCall.run_id==rid,ToolCall.task_id==task_id,
+                ToolCall.tool_name.in_(('preview_reservation','preview_bill'))).order_by(ToolCall.created_at,ToolCall.id))).all()
+            return list(dict.fromkeys((r.result_summary or {})['preview_id'] for r in rows if (r.result_summary or {}).get('preview_id')))
+
+    async def settle_task(self,user,cid,rid,task_id):
+        """Called after child shutdown, before task terminal publication."""
+        async with self.db.session() as s,s.begin():
+            _,_,now=await self.chat._live(s,user,cid,rid)
+            rows=(await s.scalars(select(ToolCall).where(ToolCall.user_id==user,ToolCall.conversation_id==cid,
+                ToolCall.run_id==rid,ToolCall.task_id==task_id,ToolCall.status=='running'))).all()
+            for row in rows:
+                row.status,row.error_code,row.error_type='interrupted','TOOL_INTERRUPTED','TaskTerminated'
+                row.elapsed_ms=max(0,round((now-row.created_at).total_seconds()*1000))
+                row.finished_at=now
+        return (await self.list_for_runs(user,cid,[rid])).get(rid,[])
 
     async def list_for_runs(self, user, cid, run_ids, *, session=None):
         if session is None:

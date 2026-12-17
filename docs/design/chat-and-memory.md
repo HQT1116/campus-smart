@@ -1,5 +1,15 @@
 # 聊天与记忆模块技术设计
 
+2026-12-17 三级记忆方案更新（**待实现**）：[技术方案](three-level-memory.md) 和 [开发计划](../superpowers/plans/2026-12-17-three-level-memory.md) 已编写。新策略按单条 completed 消息 >=15 触发，严格最早5条由LLM摘要、提取偏好，私人索引与SQL提交后退出工作记忆；原始历史保留。Planner/专业Agent初始只见未压缩原文，长期情景/偏好必须主动搜索。下文12条/6000 token、默认会话摘要注入与完整配对是**现有legacy策略**，不是新策略；新策略的奇数消息、游标、缓存v2及兼容规则以新方案为准。
+
+2026-12-17：跨会话情景/偏好尚未实现，见 [开发准备](three-level-memory.md)。下文120/150秒为默认总超时/租约，本机当前300/330秒。SSE基础表结合 [auto](specialist-agents-and-auto-chat.md)、[M1](multi-agent-orchestration.md) 与 [M2a](planner-react-orchestration.md#11-sse前端与兼容发布) 扩展读取；retrieval/tool事件也出现在相应auto路径。
+
+2026-12-17 M2a已实现、默认关闭：Planner分批规划/复评/合并与有界重规划、子Agent统一结构化ReAct、可信结果/证据和跨批绑定；新增metadata v4、批次/步骤SSE与0006审计。旧显式/单目标与M1继续兼容。实际模块、接口投影、验证与限制见 [设计](planner-react-orchestration.md) 和 [实施记录](../implementation-planner-react.md)。代码默认关闭不等于本机未启用：本机数据库现为0006，用户当前配置已开启M2a并反馈简单试用可用；默认值、磁盘配置与验收范围见 [交接](../HANDOFF.md)。下一模块为三级记忆，见 [开发准备](three-level-memory.md)；跨会话记忆尚未实现。
+
+2026-12-16 多 Agent M1 已实现，默认关闭：Planner/子 Agent 前准备一次不可变记忆快照，子 Agent 独立渲染消息列表；一个父 run 由单协调者写 metadata v3，结束后刷新缓存。摘要保留失败、未执行与待确认限定；恢复保留成功任务，只中断未完成任务，不续跑。完整类型/事务/取消见 [技术设计](multi-agent-orchestration.md)，测试与限制见 [实施记录](../implementation-multi-agent.md)。
+
+2026-12-16 已实现增量：聊天新增可选 auto，默认仍 chat。先接受一次运行、再分类并执行单个专业 Agent，多意图在 M1 开关关闭时提示拆分，澄清正常追问；幂等仍 v2，新 auto metadata v2 与旧 knowledge v1 共存。ChatService 保留运行/SSE/检查点/终态职责，专业 Agent 封装普通/RAG/业务能力；所有新状态与正文同事务完成，恢复不重新分类或重放工具。完整契约见 [专业 Agent 与自动聊天](specialist-agents-and-auto-chat.md)。以下历史阶段描述保留；auto 以新设计及 [实施记录](../implementation-specialist-agents-auto.md) 为准。
+
 2026-12-15 阶段 5：tools 模式新增本人预约查询及预约/账单预览。精确多轮槽位通过 SQL BusinessDraft 保存，原始结构化工具参数/结果不复制到安全审计或 Redis 上下文；模型生成的正常业务答复仍作为聊天消息保存并可进入近期缓存，其中可能含用户本人业务信息。前端通过授权 API 读取业务预览，最终确认独立于聊天生成，仅接受用户点击后的 HTTP 请求。详见 [业务设计](venue-and-billing-tools.md)。
 
 2026-12-15 阶段 4：新增 tools 模式，使用受控只读 Agent；记忆组装使用独立系统规则，当前日期按 Asia/Shanghai。历史和运行快照增加安全 tool_calls 数组，原始工具结果仅存在当前模型上下文，不进入长期记忆缓存。tool_start/tool_result 在文本前或查询间发出；失败先发安全结果状态，再发 error。最终 done 仍要求回答成功落库。详见 [Agent 设计](agent-orchestration.md)。
@@ -160,7 +170,7 @@ stateDiagram-v2
 | POST /conversations | 可选 title | 201；返回 conversation_id、title、created_at、updated_at |
 | GET /conversations | page 默认 1，page_size 默认 20、最大 100 | 返回 items、total、page、page_size；按 updated_at、id 倒序 |
 | GET /conversations/{id}/messages | before_seq 可空且为正整数，limit 默认 50、最大 100 | 默认取最新一页；传 before_seq 时取更早消息。页内按 seq 升序，返回 items、next_before_seq、has_more；消息含 id、run_id、role、content、status、seq、时间和 metadata |
-| POST /chat/stream | conversation_id、client_request_id、message，可选 answer_mode=chat|knowledge|tools | 接受成功为 SSE；auto 未实现 |
+| POST /chat/stream | conversation_id、client_request_id、message，可选 answer_mode=chat|knowledge|tools|auto | 接受成功为 SSE；auto 增加路由与执行状态 |
 | GET /chat/runs/{run_id} | 无请求体 | 返回运行状态、conversation_id、两条消息 ID、助手已保存内容、error_code、usage、updated_at |
 
 首条消息发送前，前端显式创建会话；chat/stream 的 conversation_id 不再可空。这样网络重试不会创建多个会话。
@@ -206,7 +216,7 @@ POST SSE 使用 fetch 和 ReadableStream，不使用只支持 GET 的浏览器�
 
 ### 5.1 统一事件格式
 
-命名事件和 JSON type 必须一致，统一为 accepted、retrieval_result、message_delta、tool_start、tool_result、error、done。retrieval_result 只用于 knowledge，tool_start/tool_result 用于 tools。所有业务事件包含 type、request_id、run_id、conversation_id 和单调递增的 event_seq。
+命名事件和JSON type必须一致。基础事件为accepted、retrieval_result、message_delta、tool_start、tool_result、error、done；retrieval/tool还用于对应auto路径，M1/M2a有任务/步骤扩展，见开头链接。所有业务事件包含 type、request_id、run_id、conversation_id 和单调递增的 event_seq。
 
 ```text
 id: <run_id>:1
@@ -241,14 +251,14 @@ data: {"type":"done","request_id":"...","run_id":"...","conversation_id":"...","
 - done 到达才标记 completed；error、解析错误或没有终止事件的 EOF 都不能标记成功。
 - SSE 解析支持跨网络块的 UTF-8、LF/CRLF、空行分帧、多行 data 和注释心跳；JSON 错误单独处理，不吞掉回调抛出的业务错误。
 - 新建/切换会话时中止旧请求，使用会话与运行 ID 阻止迟到事件写入当前会话；组件与 store 使用同一响应式消息对象。
-- 刷新或意外断线后，读取历史与 GET /chat/runs/{run_id}。若 accepted 未收到或本地 run_id 丢失，从最新历史的 pending/streaming 助手消息读取 run_id，再查询快照。若仍在运行，以 2 秒间隔查询直到终态，单次恢复等待最多 180 秒；停止等待不等于服务器取消。
+- 刷新或意外断线后，读取历史与 GET /chat/runs/{run_id}。若 accepted 未收到或本地 run_id 丢失，从最新历史的 pending/streaming 助手消息读取 run_id，再查询快照。若仍在运行，以 2 秒间隔查询直到终态，单次恢复等待最多 360 秒；停止等待不等于服务器取消。
 - 本阶段不自动重新 POST 聊天请求，不自动重新执行工具。用户主动重试失败回答时生成新的 client_request_id，失败的旧记录保留。
 - AbortController 中止连接视为停止生成；服务端检测后关闭上游并记录 interrupted。页面恢复以 MySQL 中的状态为准，不能承诺保留每一个已显示字符。
 
 ## 6. 一次聊天的数据流与一致性
 
 1. 路由解析输入并创建 request_id，用户上下文依赖获取身份。校验 MySQL 可用、模型配置有效和会话归属。
-2. 在短事务中完成第 4.3 节的幂等/并发检查，创建 run、用户消息与助手占位消息；设置 active_run_id 和 150 秒租约。事务成功后才发送 accepted。
+2. 在短事务中完成第 4.3 节的幂等/并发检查，创建 run、用户消息与助手占位消息；设置active_run_id和RUN_LEASE_SECONDS配置的租约（默认150秒，本机当前330秒）。事务成功后才发送 accepted。
 3. 将 run 转为 running；MemoryService 核对 context_version，从 Redis 取上下文或回源 MySQL，必要时更新滚动摘要，再由 ContextBuilder 校验总预算。
 4. 调用 LLM 流，按模型增量发送 message_delta。模型调用期间不持有数据库事务或数据库连接。
 5. 每 1 秒或累计新增 1024 字符时（先满足者）短事务保存部分回答；等待模型下一段输出期间也必须检查定时条件，不能依赖新文本到达。仅有未保存内容时执行。每次保存核验占用和租约；退出时取消并等待未完成的模型读取，再关闭上游流。

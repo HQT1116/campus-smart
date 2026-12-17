@@ -1,6 +1,8 @@
 import { computed, ref } from 'vue'
+import {checkPlannerMetadata} from '../services/plannerLoop.ts'
 import { defineStore } from 'pinia'
-import { ApiError, createConversation, listConversations, getHistory, getRun, streamChat, toolActivity, type ChatMessage, type Conversation, type AnswerMode } from '../services/api.ts'
+import {initialMulti,queuedTask,checkMultiMetadata} from '../services/multi.ts'
+import { ApiError, createConversation, listConversations, getHistory, getRun, streamChat, toolActivity, autoMetadata, knowledgeMetadata, type KnowledgeMetadata, type ChatMessage, type Conversation, type AnswerMode } from '../services/api.ts'
 
 export const useChatStore = defineStore('chat', () => {
   const conversationId = ref<string>()
@@ -30,7 +32,7 @@ export const useChatStore = defineStore('chat', () => {
     else messages.value.push({ ...message })
   }
   async function recover(runId: string, ticket: number) {
-    const deadline = Date.now() + 180_000
+    const deadline = Date.now() + 360_000
     loading.value = true
     try {
       while (ticket === generation && Date.now() < deadline) {
@@ -103,9 +105,50 @@ export const useChatStore = defineStore('chat', () => {
           const u = messages.value.find(m => m.id === userId)!, a = messages.value.find(m => m.id === assistantId)!
           u.id = event.user_message_id; u.run_id = runId; u.status = 'completed'
           a.id = event.assistant_message_id; a.run_id = runId
+          if(sendingMode==='auto')a.metadata=autoMetadata()
           userId = u.id; assistantId = a.id
         }
         const a = messages.value.find(m => m.id === assistantId)
+        if(event.metadata_schema_version===4||event.metadata?.schema_version===4){
+          if(!a)throw new Error('多轮状态没有对应消息。')
+          checkPlannerMetadata(event.metadata);a.metadata=event.metadata
+        }
+        if(event.type==='routing_result'){
+          if(!a||a.metadata?.answer_mode!=='auto')throw new Error('意图识别没有对应消息。')
+          a.metadata.routing=event.routing!
+        }
+        if(event.type==='agent_start'){
+          if(!a||a.metadata?.answer_mode!=='auto')throw new Error('服务开始没有对应消息。')
+          if(a.metadata.schema_version!==2)throw new Error('服务开始状态无效。')
+          a.metadata.execution=event.execution!
+        }
+        if(event.type==='planning_start'){
+          if(!a||a.metadata?.answer_mode!=='auto'||!a.metadata.routing)throw new Error('规划没有对应消息。')
+          a.metadata=initialMulti(a.metadata.routing)
+        }
+        if(a?.metadata?.answer_mode==='auto'&&a.metadata.schema_version===3){
+          const m=a.metadata,o=m.orchestration
+          if(event.type==='plan_result'){
+            o.planning_status='completed';o.plan_decision=event.decision!;o.plan_reason_code=event.reason_code!
+            o.tasks=event.tasks!.map(queuedTask);o.aggregate_status=event.decision==='execute'?'running':'skipped'
+            m.answer_status=event.decision==='execute'?'pending':event.decision!
+            m.usage_breakdown.tasks=o.tasks.map(t=>({task_id:t.task_id,usage:null}))
+          }
+          if(event.type==='task_start')o.tasks.find(t=>t.task_id===event.task_id)!.status='running'
+          if(event.type==='task_retrieval_result'){
+            const t=o.tasks.find(t=>t.task_id===event.task_id)!,r=event.retrieval!
+            t.knowledge={schema_version:1,answer_mode:'knowledge',answer_status:'pending',knowledge_base_revision:r.knowledge_base_revision as number,
+              sources:r.sources as KnowledgeMetadata['sources'],cited_source_ids:[],degraded_steps:r.degraded_steps as KnowledgeMetadata['degraded_steps']}
+          }
+          if(event.type==='task_result'||event.type==='task_error'){
+            o.tasks[event.task!.ordinal-1]=event.task!
+            m.preview_ids=[...new Set(o.tasks.flatMap(t=>t.preview_ids))]
+          }
+          if(event.type==='done'){
+            m.orchestration=event.orchestration!;m.answer_status=event.answer_status!;m.preview_ids=event.preview_ids!
+            checkMultiMetadata(m)
+          }
+        }
         if (event.type==='tool_start' || event.type==='tool_result') {
           if (!accepted || !a) throw new Error('工具事件没有对应消息。')
           const activity=toolActivity(event)
@@ -121,8 +164,10 @@ export const useChatStore = defineStore('chat', () => {
         }
         if (event.type === 'retrieval_result') {
           if (!accepted || !a) throw new Error('资料检索没有对应消息。')
-          a.metadata = { schema_version:1,answer_mode:'knowledge',answer_status:'pending',knowledge_base_revision:event.knowledge_base_revision!,sources:event.sources!,cited_source_ids:[] }
-          if (event.degraded_steps?.length) a.metadata.degraded_steps = event.degraded_steps
+          const knowledge:KnowledgeMetadata = { schema_version:1,answer_mode:'knowledge',answer_status:'pending',knowledge_base_revision:event.knowledge_base_revision!,sources:event.sources!,cited_source_ids:[] }
+          if (event.degraded_steps?.length) knowledge.degraded_steps = event.degraded_steps
+          if(a.metadata?.answer_mode==='auto'&&a.metadata.schema_version===2)a.metadata.knowledge=knowledge
+          else a.metadata=knowledge
         }
         if (event.type === 'message_delta') {
           if (!accepted || !a || event.message_id !== a.id) throw new Error('聊天文本没有对应消息。')
@@ -130,13 +175,26 @@ export const useChatStore = defineStore('chat', () => {
         }
         if (event.type === 'done') {
           if (!accepted || !a || event.message_id !== a.id) throw new Error('聊天完成事件缺少对应消息。')
-          a.status = 'completed'
-          if (a.metadata) {
-            if (!['answered','insufficient_evidence'].includes(event.answer_status ?? '') || !Array.isArray(event.cited_source_ids) || event.cited_source_ids.some(id=>!a.metadata!.sources.some(s=>s.source_id===id))) throw new Error('回答引用格式无效。')
-            a.metadata.answer_status=event.answer_status!; a.metadata.cited_source_ids=event.cited_source_ids
+          const knowledge=knowledgeMetadata(a.metadata)
+          if (knowledge) {
+            if (!['answered','insufficient_evidence',...(sendingMode==='auto'?['needs_clarification']:[])].includes(event.answer_status ?? '') || !Array.isArray(event.cited_source_ids) || event.cited_source_ids.some(id=>!knowledge.sources.some(s=>s.source_id===id))) throw new Error('回答引用格式无效。')
+            knowledge.answer_status=event.answer_status==='answered'?'answered':'insufficient_evidence'; knowledge.cited_source_ids=event.cited_source_ids
           }
+          if(a.metadata?.answer_mode==='auto'&&a.metadata.schema_version===2){
+            const metadata=a.metadata
+            metadata.answer_status=event.answer_status as typeof metadata.answer_status
+            metadata.execution=event.execution!;metadata.preview_ids=event.preview_ids!
+          }
+          a.status = 'completed'
         }
-        if (event.type === 'error') { if (a) a.status = 'failed'; error.value = event.message ?? '生成失败' }
+        if (event.type === 'error') {
+          if (a) {
+            a.status = 'failed'
+            if(a.metadata?.answer_mode==='auto'&&a.metadata.schema_version===2)a.metadata.execution={...a.metadata.execution,status:'failed',elapsed_ms:0,error_code:event.code??null}
+          }
+          error.value = event.message ?? '生成失败'
+          if(event.code==='RESULT_PERSIST_FAILED'||[3,4].includes(a?.metadata?.schema_version??0))throw new Error(error.value)
+        }
       }, controller.signal, sendingMode)
     } catch (cause) {
       if (ticket !== generation) return

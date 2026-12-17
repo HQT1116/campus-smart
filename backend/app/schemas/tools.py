@@ -1,5 +1,5 @@
 """Strict model boundary and safe client-facing tool activity."""
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 from datetime import date
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -18,6 +18,19 @@ class ToolContext(StrictModel):
     user_id: str
     conversation_id: str
     run_id: str
+    task_id: str | None = Field(default=None,pattern=r'^t[1-4]$')
+
+
+class RuntimeToolContext(StrictModel):
+    user_id: str
+    conversation_id: str
+    run_id: str
+    task_id: str = Field(pattern=r'^t[1-8]$')
+    step_no: int = Field(ge=1,le=5)
+
+
+class ToolQuota(Protocol):
+    async def reserve(self) -> None: ...
 
 
 class ToolRequest(StrictModel):
@@ -103,3 +116,9 @@ class ToolActivity(StrictModel):
     elapsed_ms: int = Field(ge=0)
     error_code: str | None = None
     message: str
+    task_id: str | None = Field(default=None,pattern=r'^t[1-4]$')
+
+
+class RuntimeToolActivity(ToolActivity):
+    task_id: str = Field(pattern=r'^t[1-8]$')
+    step_no: int = Field(ge=1,le=5)

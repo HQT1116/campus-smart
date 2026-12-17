@@ -7,8 +7,54 @@ from sqlalchemy import select, func
 from app.adapters.database import db_now
 from app.core.errors import AppError
 from app.models.chat import Conversation, Message, ChatRun
+from app.schemas.agent import AutoMessageMetadata
+from app.schemas.chat_metadata import decode_chat_metadata
+
+
+def terminal_metadata(metadata, status, code, elapsed=None):
+    if not metadata or metadata.get('answer_mode') != 'auto':
+        return metadata
+    if metadata.get('schema_version')==4:
+        from app.services.planner_loop_state import interrupt_metadata
+        return interrupt_metadata(metadata,status,code)
+    if metadata.get('schema_version')==3:
+        value=decode_chat_metadata(metadata).model_dump()
+        o=value['orchestration']
+        if o['planning_status'] in ('pending','running'): o['planning_status']=status
+        o.update(aggregate_status=status,error={'code':code or 'RUN_INTERRUPTED','message':'本轮处理已中断。' if status=='interrupted' else '本轮处理失败，请查看各事项结果。'})
+        for task in o['tasks']:
+            if task['status'] in ('queued','running'):
+                task.update(status='interrupted',elapsed_ms=0,error={'code':code or 'RUN_INTERRUPTED','message':'本事项已中断。'})
+                if task.get('knowledge'): task['knowledge']['cited_source_ids']=[]
+        value['answer_status']=status
+        return decode_chat_metadata(value).model_dump()
+    value = AutoMessageMetadata.model_validate(metadata)
+    execution = value.execution.model_dump()
+    # A crashed worker has no monotonic start time: keep its last measured value.
+    execution.update(status=status, error_code=code, elapsed_ms=max(0, elapsed if elapsed is not None else execution['elapsed_ms'] or 0))
+    return AutoMessageMetadata.model_validate({**value.model_dump(), 'execution':execution}).model_dump()
 
 LIVE = ("pending", "running")
+
+
+def validate_metadata_transition(previous,current):
+    if previous and previous.get('schema_version')==4:
+        from app.services.planner_loop_state import validate_transition
+        return validate_transition(previous,current)
+    if not previous or previous.get('schema_version')!=3: return
+    def invalid(): raise AppError('ORCHESTRATION_STATE_INVALID','多事项运行状态变更无效。',409)
+    if not current or current.get('schema_version')!=3 or previous['routing']!=current['routing']: invalid()
+    before,after=previous['orchestration'],current['orchestration']
+    if before['planning_status'] in ('completed','failed','interrupted'):
+        if any(before[k]!=after[k] for k in ('planning_status','plan_decision','plan_reason_code','memory_context_version')): invalid()
+    if before['tasks']:
+        if len(before['tasks'])!=len(after['tasks']): invalid()
+        for old,new in zip(before['tasks'],after['tasks']):
+            if any(old[k]!=new[k] for k in ('task_id','ordinal','intent','agent_id')): invalid()
+            if old['status'] in ('completed','failed','interrupted'):
+                if old!=new: invalid()
+            elif old['status']=='running' and new['status']=='queued': invalid()
+            elif old['status']=='queued' and new['status']=='completed': invalid()
 
 
 def timestamp(value):
@@ -16,8 +62,9 @@ def timestamp(value):
 
 
 def message_view(m):
+    from app.schemas.planner_public import public_metadata
     return {"id": m.id, "run_id": m.run_id, "role": m.role, "content": m.content,
-            "status": m.status, "seq": m.seq, "metadata": m.message_metadata,
+            "status": m.status, "seq": m.seq, "metadata": public_metadata(m.message_metadata),
             "created_at": timestamp(m.created_at), "updated_at": timestamp(m.updated_at)}
 
 
@@ -93,6 +140,8 @@ class ChatRepository:
             r.finished_at = r.updated_at = now
             a = await s.get(Message, r.assistant_message_id)
             a.status, a.updated_at = "interrupted", now
+            a.message_metadata = terminal_metadata(a.message_metadata, 'interrupted', 'RUN_EXPIRED')
+            a.message_metadata = await self._retain_runtime_previews(s,r,a.message_metadata,now)
             c.active_run_id = None
         elif not r or r.status not in LIVE:
             c.active_run_id = None
@@ -121,7 +170,8 @@ class ChatRepository:
             s.add(r)
             await s.flush()
             s.add_all([Message(id=uid, conversation_id=cid, run_id=rid, seq=c.next_message_seq, role="user", content=text, status="completed", created_at=now, updated_at=now),
-                       Message(id=aid, conversation_id=cid, run_id=rid, seq=c.next_message_seq+1, role="assistant", content="", status="pending", created_at=now, updated_at=now)])
+                       Message(id=aid, conversation_id=cid, run_id=rid, seq=c.next_message_seq+1, role="assistant", content="", status="pending", created_at=now, updated_at=now,
+                               message_metadata=AutoMessageMetadata().model_dump() if answer_mode == 'auto' else None)])
             await s.flush()
             r.user_message_id, r.assistant_message_id = uid, aid
             c.next_message_seq += 2
@@ -144,6 +194,37 @@ class ChatRepository:
             _, r, now = await self._live(s, user, cid, rid)
             r.status, r.started_at, r.updated_at = "running", now, now
 
+    async def assert_live(self, user, cid, rid):
+        async with self.db.session() as s, s.begin():
+            await self._live(s, user, cid, rid)
+
+    async def runtime_drafts(self, context):
+        from app.models.business import BusinessDraft
+        async with self.db.session() as session:
+            await self.owned(session,context.user_id,context.conversation_id)
+            rows=(await session.scalars(select(BusinessDraft).where(BusinessDraft.user_id==context.user_id,
+                BusinessDraft.conversation_id==context.conversation_id))).all()
+            return {row.kind+':'+hashlib.sha256(str(sorted(row.fields.items())).encode()).hexdigest()[:16]:dict(row.fields) for row in rows}
+
+    async def validate_agent_previews(self, user, cid, rid, agent_id, preview_ids, tool_ids, *, task_id=None):
+        from app.models.business import BusinessPreview
+        from app.models.tools import ToolCall
+        name, kind = ('preview_reservation', 'reservation') if agent_id == 'venue_agent' else ('preview_bill', 'bill')
+        async with self.db.session() as s, s.begin():
+            _, _, now = await self._live(s, user, cid, rid)
+            calls = (await s.scalars(select(ToolCall).where(ToolCall.id.in_(tool_ids),
+                ToolCall.user_id == user, ToolCall.conversation_id == cid, ToolCall.run_id == rid,
+                ToolCall.task_id == task_id,
+                ToolCall.tool_name == name))).all()
+            audited = {(call.result_summary or {}).get('preview_id') for call in calls
+                if call.status=='succeeded' or (task_id is not None and (call.result_summary or {}).get('preview_committed') is True)}
+            previews = (await s.scalars(select(BusinessPreview).where(BusinessPreview.id.in_(preview_ids),
+                BusinessPreview.user_id == user, BusinessPreview.conversation_id == cid,
+                BusinessPreview.kind == kind, BusinessPreview.status == 'pending_confirmation',
+                BusinessPreview.expires_at > now))).all()
+            if not set(preview_ids) <= audited or {p.id for p in previews} != set(preview_ids):
+                raise AppError('AGENT_RESPONSE_INVALID', '服务助手返回的结果格式无效。', 503)
+
     async def checkpoint(self, user, cid, rid, text):
         async with self.db.session() as s, s.begin():
             _, r, now = await self._live(s, user, cid, rid)
@@ -152,17 +233,26 @@ class ChatRepository:
             r.updated_at = now
 
     async def save_metadata(self, user, cid, rid, metadata):
+        if metadata.get('answer_mode') == 'auto':
+            metadata = decode_chat_metadata(metadata).model_dump()
         async with self.db.session() as s, s.begin():
             _, r, now = await self._live(s, user, cid, rid)
             a = await s.get(Message, r.assistant_message_id)
+            validate_metadata_transition(a.message_metadata,metadata)
             a.message_metadata, a.updated_at = metadata, now
 
-    async def finish(self, user, cid, rid, text, status, usage=None, code=None, message=None, model=None, metadata=None):
+    async def finish(self, user, cid, rid, text, status, usage=None, code=None, message=None, model=None, metadata=None, execution_elapsed_ms=None):
         async with self.db.session() as s, s.begin():
             c, r, now = await self._live(s, user, cid, rid)
             a = await s.get(Message, r.assistant_message_id)
             a.content, a.status, a.updated_at = text, status, now
+            if status in ('failed','interrupted'):
+                metadata = terminal_metadata(metadata or a.message_metadata, status, code, execution_elapsed_ms)
+                metadata = await self._retain_runtime_previews(s,r,metadata,now)
             if metadata is not None:
+                if metadata.get('answer_mode') == 'auto':
+                    metadata = decode_chat_metadata(metadata).model_dump()
+                validate_metadata_transition(a.message_metadata,metadata)
                 a.message_metadata = metadata
             r.status, r.usage, r.model = status, usage, model
             r.error_code, r.error_message = code, message
@@ -170,6 +260,25 @@ class ChatRepository:
             c.active_run_id, c.updated_at = None, now
             if status == "completed":
                 c.context_version += 1
+
+    async def _retain_runtime_previews(self,session,run,metadata,now):
+        if not metadata or metadata.get('schema_version')!=4: return metadata
+        from copy import deepcopy
+        from app.models.tools import ToolCall
+        from app.models.business import BusinessPreview
+        value=deepcopy(metadata)
+        calls=(await session.scalars(select(ToolCall).where(ToolCall.run_id==run.id,
+            ToolCall.user_id==run.user_id,ToolCall.conversation_id==run.conversation_id))).all()
+        for task in value['tasks']:
+            if task['status']!='interrupted': continue
+            for call in calls:
+                identity=(call.result_summary or {}).get('preview_id')
+                if call.task_id!=task['assignment']['task_id'] or not identity: continue
+                preview=await session.get(BusinessPreview,identity)
+                if (preview and preview.user_id==run.user_id and preview.conversation_id==run.conversation_id
+                    and preview.status=='pending_confirmation' and preview.expires_at>now):
+                    task['report']['preview_ids']=list(dict.fromkeys([*task['report']['preview_ids'],identity]))
+        return decode_chat_metadata(value).model_dump()
 
     async def state(self, user, cid):
         async with self.db.session() as s:

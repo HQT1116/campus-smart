@@ -1,6 +1,12 @@
 # Agent 编排设计
 
-更新日期：2026-12-15。真实供应商查询/预览 function calling、最终回答、确认后查询已通过在线验收；内部标记泄漏修复已通过离线回归及充值后的完整在线复验，见 [在线记录](../implementation-online.md)。复杂 Orchestrator、MCP、多 Agent 编排留到后续。
+2026-12-17 M2a已实现、默认关闭：Planner分批规划/复评/合并与有界重规划、子Agent统一结构化ReAct、可信结果/证据和跨批绑定；新增metadata v4、批次/步骤SSE与0006审计。旧显式/单目标与M1继续兼容。实际模块、接口投影、验证与限制见 [设计](planner-react-orchestration.md) 和 [实施记录](../implementation-planner-react.md)。代码默认关闭不等于本机未启用：本机数据库现为0006，用户当前配置已开启M2a并反馈简单试用可用；默认值、磁盘配置与验收范围见 [交接](../HANDOFF.md)。下一模块为三级记忆，见 [开发准备](three-level-memory.md)；跨会话记忆尚未实现。
+
+2026-12-16 多 Agent M1 已实现，默认关闭：核心 Planner 分配独立任务、服务端有界并行、共享工具额度、task_id 审计、部分失败和确定性汇总。见 [多 Agent 技术设计](multi-agent-orchestration.md)、[实施计划](../superpowers/plans/2026-12-16-multi-agent-orchestration.md) 和 [实施记录](../implementation-multi-agent.md)。本文继续描述共用受控工具循环；Planner 不注册为工具执行者，保留专业白名单、权限、审计和次数/超时约束。
+
+2026-12-16 已实现 [专业 Agent 与单意图自动聊天设计](specialist-agents-and-auto-chat.md) 及 [开发计划](../superpowers/plans/2026-12-16-specialist-agents-auto.md)，见 [实施记录](../implementation-specialist-agents-auto.md)。四个专业封装复用现有能力，venue/billing 分别强制工具子集，显式 tools 保留六工具。auto 多意图在 MULTI_AGENT_ENABLED=false 时提示拆分。静态注册表与单目标执行器已接入，本文以下描述共用的受控工具循环；多 Agent M1 已在后续实现。
+
+更新日期：2026-12-15。真实供应商查询/预览 function calling、最终回答、确认后查询已通过在线验收；内部标记泄漏修复已通过离线回归及充值后的完整在线复验，见 [在线记录](../implementation-online.md)。M1 记录见开头；复杂依赖 Orchestrator 与 MCP 继续后置。
 
 阶段 5 增量：SQLBusinessAdapter 替代运行时内存数据；白名单新增 list_reservations、preview_reservation、preview_bill。预览工具接受部分参数，SQL 草稿按 user/conversation/kind 合并，返回受 Pydantic 约束的 needs_clarification/missing_fields 或不可变的 pending_confirmation 预览。reset=true 开始新草稿；修改参数取消旧待确认预览。确认工具不注册，confirm_reservation/confirm_bill 一律 TOOL_NOT_ALLOWED；用户核对前端完整快照后点击按钮，通过独立 HTTP 确认。SSE 仍只承载安全状态，业务预览正文通过有权限的 GET /business/previews 恢复。预算、审计、无自动重试约束不变。完整契约见 [业务设计](venue-and-billing-tools.md)。
 

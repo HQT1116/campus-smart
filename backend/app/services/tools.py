@@ -26,22 +26,30 @@ class ToolExecutor:
         self.business, self.audit, self.settings = business, audit, settings
         self.workflow = workflow
 
-    def definitions(self):
+    def definitions(self, policy=None):
         return [{'type': 'function', 'function': {'name': name, 'description': description,
-                 'parameters': schema.model_json_schema()}} for name, (schema, description) in REGISTRY.items()]
+                 'parameters': schema.model_json_schema()}} for name, (schema, description) in REGISTRY.items()
+                if policy is None or name in policy.allowed_tools]
 
-    async def execute(self, context, request, emit):
+    async def execute(self, context, request, emit, *, policy=None, quota=None):
+        if quota is not None:
+            await quota.reserve()
         name = request.name if request.name in REGISTRY else 'unregistered'
         permitted = set(REGISTRY[request.name][0].model_fields) if request.name in REGISTRY else set()
         summary = {'fields': sorted(set(request.arguments) & permitted),
                    'bytes': len(json.dumps(request.arguments, ensure_ascii=False).encode('utf-8'))}
-        row = await self.audit.start(context, name, summary)  # Never query if audit/authorization fails.
+        try:
+            row = await self.audit.start(context, name, summary)  # Never query if audit/authorization fails.
+        except AppError:
+            raise
+        except Exception:
+            raise AppError('TOOL_AUDIT_UNAVAILABLE','工具审计暂时不可用，本轮已停止。',503) from None
         started = monotonic()
         status, code, error_type, result_summary = 'failed', None, None, None
         failure, result = None, None
         try:
             await emit('tool_start', row)
-            if request.name not in REGISTRY:
+            if request.name not in REGISTRY or (policy is not None and request.name not in policy.allowed_tools):
                 raise AppError('TOOL_NOT_ALLOWED', '该工具未开放。', 400)
             try:
                 arguments = REGISTRY[request.name][0].model_validate(request.arguments)
@@ -53,9 +61,11 @@ class ToolExecutor:
                 elif request.name == 'check_availability':
                     result = await self.business.check_availability(arguments.venue_id, arguments.date)
                 elif request.name == 'list_bills':
-                    result = await self.business.list_bills(context.user_id)
+                    result = await (self.business.runtime_bills(context.user_id) if getattr(context,'step_no',None) is not None
+                                    else self.business.list_bills(context.user_id))
                 elif request.name == 'list_reservations':
-                    result = await self.business.list_reservations(context.user_id)
+                    result = await (self.business.runtime_reservations(context.user_id) if getattr(context,'step_no',None) is not None
+                                    else self.business.list_reservations(context.user_id))
                 else:
                     if self.workflow is None:
                         raise AppError('TOOL_DEPENDENCY_ERROR', '校园服务暂时不可用。', 503)
@@ -69,6 +79,8 @@ class ToolExecutor:
             if len(serialized.encode('utf-8')) > self.settings.tool_result_max_bytes:
                 raise AppError('TOOL_RESULT_LIMIT', '查询结果超过本轮容量，请缩小查询范围。', 503)
             result_summary = {'item_count': len(result.get('items', result.get('slots', [])))}
+            if request.name in ('preview_reservation','preview_bill') and result.get('status') == 'pending_confirmation':
+                result_summary['preview_id'] = result['preview_id']
             status = 'succeeded'
         except asyncio.CancelledError:
             status, code, error_type = 'interrupted', 'TOOL_INTERRUPTED', 'CancelledError'
@@ -86,6 +98,8 @@ class ToolExecutor:
             if isinstance(exc, AppError) and exc.code in safe_errors:
                 message, http_status = safe_errors[exc.code]
                 failure = AppError(exc.code, message, http_status)
+            elif getattr(context,'step_no',None) is not None and isinstance(exc,AppError) and exc.code in ('RESOURCE_FORBIDDEN','RUN_EXPIRED','CONVERSATION_NOT_FOUND'):
+                failure=exc
             else:
                 failure = AppError('TOOL_TIMEOUT' if isinstance(exc, TimeoutError) else 'TOOL_DEPENDENCY_ERROR',
                     '工具查询超时。' if isinstance(exc, TimeoutError) else '校园模拟查询暂时不可用。', 503)
@@ -103,6 +117,8 @@ class ToolExecutor:
             except asyncio.CancelledError:
                 await cleanup
                 raise
+            except Exception:
+                raise AppError('TOOL_AUDIT_UNAVAILABLE','工具审计暂时不可用，本轮已停止。',503) from None
             log.info('tool_call run_id=%s tool_call_id=%s tool=%s status=%s elapsed_ms=%d error_code=%s error_type=%s',
                      context.run_id, row['tool_call_id'], name, status, elapsed, code, error_type)
         await emit('tool_result', row)

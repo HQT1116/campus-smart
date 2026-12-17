@@ -1,5 +1,9 @@
 # RAG 知识库问答技术设计
 
+来源版本：旧knowledge/v1及auto单目标/v2使用[S1]，M1/v3按任务恢复来源，M2a/v4以e1…e64建立整轮证据并显示[E1]，以对应编排设计为准。公共RAG索引不得直接混入私人情景记忆。
+
+2026-12-17 M2a已实现、默认关闭：Planner分批规划/复评/合并与有界重规划、子Agent统一结构化ReAct、可信结果/证据和跨批绑定；新增metadata v4、批次/步骤SSE与0006审计。旧显式/单目标与M1继续兼容。实际模块、接口投影、验证与限制见 [设计](planner-react-orchestration.md) 和 [实施记录](../implementation-planner-react.md)。代码默认关闭不等于本机未启用：本机数据库现为0006，用户当前配置已开启M2a并反馈简单试用可用；默认值、磁盘配置与验收范围见 [交接](../HANDOFF.md)。下一模块为三级记忆，见 [开发准备](three-level-memory.md)；跨会话记忆尚未实现。
+
 2026-12-15 Windows 运行兼容：本地重排使用异步子进程，Windows 源码启动采用不带 --reload、单 worker 的 Uvicorn；当前版本的 reload 模式使用不支持异步子进程的事件循环。重排启动遇到 NotImplementedError 时转换为 RERANK_UNAVAILABLE，由现有 lifespan 记录降级并继续提供 API，不因可选增强失败退出整个后端。该模式下重排请求继续按既有规则降级，日志提供启动模式提示。
 
 > 更新日期：2026-12-15。状态：3A 经用户确认可用，3B 真实文本/扫描 PDF 冒烟通过；3C 已接入改写、BM25/RRF、重排与邻块。充值后真实在线改写、混合检索/本地重排引用回答及重启后新检索无降级通过。正式质量测评与优化后置。验证及限制见 [RAG 实施记录](../implementation-rag.md) 和 [在线验收](../implementation-online.md)。依据《智能客服.md》、[PRD](../PRD.md) 和 [开发计划](../ROADMAP.md)。
@@ -275,7 +279,7 @@ RAG 原文不放进 Redis 会话缓存、不重复注入下一轮；历史回答
 
 ### 9.1 模式与幂等
 
-沿用 POST /api/v1/chat/stream，当前 answer_mode 可选 chat|knowledge|tools，省略为 chat。本文描述 knowledge；tools 的查询/预览规则见 Agent 与业务设计。前端显式选择“普通对话 / 校园资料 / 校园服务”，意图识别和 auto 模式尚未实现，已作为下一模块安排。
+沿用 POST /api/v1/chat/stream，当前 answer_mode 可选 chat|knowledge|tools|auto，省略为 chat。本文描述 knowledge；tools 的查询/预览规则见 Agent 与业务设计。前端提供“普通对话 / 校园资料 / 校园服务 / 自动”。2026-12-16 已实现独立 [意图路由接口](intent-routing.md)，仅返回目标 Agent；聊天 auto 与 knowledge_agent 已接入，auto 资料来源放入 metadata v2 的 knowledge，显式 knowledge 仍用旧 v1，见 [专业 Agent 设计](specialist-agents-and-auto-chat.md)。
 
 ```json
 {
@@ -308,7 +312,7 @@ accepted 后显示正在检索，retrieval_result 后显示证据卡片，点击
 
 ## 10. 超时、错误与降级
 
-检索和摘要计入既有 120 秒聊天总上限，run 租约继续为 150 秒。检索流水线建议上限 12 秒；查询向量化 5 秒，本地检索与回源 3 秒。3C 各步骤受同一个剩余总预算约束，不能简单累加各自上限。
+检索和摘要计入CHAT_TOTAL_TIMEOUT_SECONDS（默认120秒），租约为RUN_LEASE_SECONDS（默认150秒）；本机当前300/330秒。检索流水线建议上限 12 秒；查询向量化 5 秒，本地检索与回源 3 秒。3C 各步骤受同一个剩余总预算约束，不能简单累加各自上限。
 
 导入与聊天隔离，单文件任务建议上限 900 秒、租约 960 秒；超时停止后不能继续发布。取消时回收流和进程句柄，不可取消的本地任务有并发上限，并以状态条件阻止晚到写回。
 
@@ -413,7 +417,7 @@ HTTP 前参数错误 400、资源 404、冲突 409、依赖配置或不可用 50
 
 ## 13. 原始实施顺序与代码位置
 
-以下是阶段 3 的历史实施顺序，主线功能已完成；不是下一会话待办。当前下一模块为意图识别与自动路由，见 [开发交接](../HANDOFF.md)。正式质量测评和章节摘要仍按后续范围处理。
+以下是阶段 3 的历史实施顺序，主线功能已完成；不是下一会话待办。当前下一模块为三级记忆（跨会话情景/偏好尚未实现），见 [开发交接](../HANDOFF.md)。正式质量测评和章节摘要仍按后续范围处理。
 
 1. 完成第二阶段真实依赖验收，准备公共资料、Embedding 服务信息和问答标注。
 2. 同步 PRD 及聊天/API/前端契约，定义类型、迁移、替身接口。

@@ -1,8 +1,16 @@
 # 校园智能服务平台
 
+**下一模块：三级记忆。** [技术方案](docs/design/three-level-memory.md) 与 [开发计划](docs/superpowers/plans/2026-12-17-three-level-memory.md) 已编写：15条触发、严格压缩最早5条，模型自动偏好，Planner/专业Agent主动检索长期记忆；代码尚未实现。当前仍是会话摘要/缓存，先读 [开发交接](docs/HANDOFF.md)。
+
+2026-12-17 已实现 [Planner闭环与结构化ReAct（M2a）](docs/design/planner-react-orchestration.md)：规划、分批并行、批后复评、跨批绑定、有界重规划和最终合并。四类子Agent采用tool/retrieve/finish结构化协议，新增metadata v4与0006步骤审计；默认PLANNER_LOOP_ENABLED=false。验证和启用步骤见 [实施记录](docs/implementation-planner-react.md)。本机开发库已按用户授权备份并迁移至0006，用户当前配置已开启M2a、超时/租约300/330秒，并反馈简单试用可用。本轮文档核查未改运行环境，进程配置及正式验收范围见交接。其他环境部署前仍须先迁移。
+
 本项目是校园智能服务平台，采用 FastAPI 后端与 Vue 3 前端。已实现聊天与记忆、文本/PDF 导入、混合检索/重排及带来源问答，见 [RAG 实施记录](docs/implementation-rag.md)。“校园服务”支持受控查询、多轮预约/账单预览和用户按钮幂等确认，见 [业务说明](docs/implementation-business.md)。阶段 6 默认 Docker 交付已通过构建、空卷迁移、全栈核心流程、真实 MySQL/Redis 测试及重启恢复，见 [交付记录](docs/implementation-delivery.md)。2026-12-15 真实在线功能验收已通过 9 组场景、15 次聊天响应，覆盖在线改写、混合检索/本地重排、function calling、多轮预览/确认和重启后实时检索。期间修复最终回复内部工具标记泄漏，充值后完整复验通过，见 [在线验收记录](docs/implementation-online.md)。可选本地 RAG 容器与正式质量测评仍单列。
 
-**新会话从 [开发交接](docs/HANDOFF.md) 开始。** 用户已选择下一模块为“意图识别与自动路由”，目前尚未实现。当前状态以 [ROADMAP](docs/ROADMAP.md) 为准；[文档索引](docs/README.md) 区分现行契约、历史记录与原始设想，[一致性检查记录](docs/documentation-audit.md) 列出本次修正及保留限制。
+**新会话从 [开发交接](docs/HANDOFF.md) 开始。** 独立意图识别与路由接口已实现，识别 general/knowledge/venue/billing，返回单 Agent、多 Agent 或澄清决策；四专业 Agent 与聊天 auto 已接入，见 [实施记录](docs/implementation-specialist-agents-auto.md)。当前状态以 [ROADMAP](docs/ROADMAP.md) 为准；[文档索引](docs/README.md) 区分现行契约、历史记录与原始设想。
+
+[专业 Agent 与单意图自动聊天](docs/design/specialist-agents-and-auto-chat.md) 已实现：自动模式先分类，单意图交给通用、资料、场馆或账单 Agent，多意图在新开关关闭时提示拆分，开启MULTI_AGENT_ENABLED后，按PLANNER_LOOP_ENABLED选择M1或M2a。工作台新增“自动”，默认仍为普通对话；旧 chat/knowledge/tools 兼容。见 [实施计划](docs/superpowers/plans/2026-12-16-specialist-agents-auto.md) 和 [实施记录](docs/implementation-specialist-agents-auto.md)。
+
+[多 Agent M1](docs/design/multi-agent-orchestration.md) 已实现：一次核心 Planner 分配独立任务，服务端默认并发 2，部分失败保留成功结果，前端按事项恢复来源、工具和预览。默认 MULTI_AGENT_ENABLED=false；启动新代码前须应用 Alembic head（含0006_agent_steps）。开发库现已升级至0006，用户当前配置已开启M2a，启用步骤及验证边界见 [实施记录](docs/implementation-multi-agent.md)。M2a闭环与跨批依赖已实现，默认关闭；M2b同批复杂DAG/同域多预览后置。
 
 ## 目录结构
 
@@ -37,6 +45,8 @@ Copy-Item .env.example .env
 - `LLM_BASE_URL`、`LLM_API_KEY`、`LLM_MODEL`：模型服务地址、密钥和模型名
 
 `.env` 不要提交，仓库只提交 `.env.example`。
+
+独立意图路由通过 INTENT_ENABLED=true 开启，复用 LLM_*；可选 INTENT_TIMEOUT_SECONDS=5、INTENT_MIN_CONFIDENCE=0.70、INTENT_INPUT_MAX_TOKENS=6000。现有 .env 不会自动更新。修改配置后重启后端，在 API 文档调用 POST /api/v1/intent/route，正文为已存在的 conversation_id 和 message。独立接口只返回决策。工作台选择“自动”，或聊天请求传 answer_mode=auto，即可在同一次幂等运行内分类并执行单个 Agent。业务目标还需 AGENT_ENABLED=true，资料目标还需配置并启用 RAG_ENABLED；未选中的能力关闭不影响普通自动问答。文字“确认”只提示核对预览并点击确认按钮。详见 [完整请求/响应及限制](docs/design/intent-routing.md)。
 
 ## 2. 创建数据库
 

@@ -41,7 +41,7 @@ class ChatRequest(BaseModel):
     conversation_id: UUID
     client_request_id: UUID
     message: str = Field(min_length=1, max_length=8000)
-    answer_mode: Literal["chat", "knowledge", "tools"] = "chat"
+    answer_mode: Literal["chat", "knowledge", "tools", "auto"] = "chat"
 
     @field_validator("message")
     @classmethod

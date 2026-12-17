@@ -1,0 +1,53 @@
+import re
+
+from app.core.errors import AppError
+from app.schemas.agent import RetrievalEvent, TextDelta, CompletedEvent, AgentResult
+from app.services.agents.answer import answer_events
+
+
+class KnowledgeAgent:
+    agent_id = 'knowledge_agent'
+
+    def __init__(self, memory, rag, model, settings):
+        self.memory, self.rag, self.model, self.settings = memory, rag, model, settings
+
+    async def stream(self, context, *, task_context=None):
+        if self.rag is None:
+            raise AppError('RAG_NOT_CONFIGURED', '校园资料服务尚未配置。', 503)
+        self.memory.validate_input(context.message, 'knowledge')
+        options = {'prepared':task_context.prepared,'task':task_context.task} if task_context else {}
+        query = task_context.task.request_excerpt if task_context else context.message
+        if self.settings.rag_rewrite_enabled:
+            history = await self.memory.retrieval_history(context.user_id, context.conversation_id,
+                **({'prepared':task_context.prepared} if task_context else {}))
+            retrieval = await self.rag.retrieve(query, history=history)
+        else:
+            retrieval = await self.rag.retrieve(query)
+        if hasattr(retrieval, 'model_dump'):
+            retrieval = retrieval.model_dump()
+        messages, sources = await self.memory.build_knowledge(context.user_id, context.conversation_id,
+            context.message, context.run_id, retrieval['items'], **options)
+        yield RetrievalEvent(status='matched' if sources else 'no_evidence',
+            knowledge_base_revision=retrieval['revision'], sources=sources,
+            degraded_steps=retrieval.get('degraded_steps', []), needs_clarification=retrieval.get('needs_clarification', False))
+        if not sources:
+            clarify = retrieval.get('needs_clarification', False)
+            yield TextDelta(content='请补充具体的场所、事项或时间，以便我检索对应的校园资料。' if clarify else
+                            '现有校园资料不足以回答这个问题，请补充具体信息或查阅学校官方资料。')
+            yield CompletedEvent(result=AgentResult(agent_id=self.agent_id,
+                answer_status='needs_clarification' if clarify else 'insufficient_evidence'))
+            return
+
+        def finalize(text):
+            cited = list(dict.fromkeys(re.findall(r'\[(S[0-9]+)\]', text)))
+            valid = {s['source_id'] for s in sources}
+            if not cited or not set(cited) <= valid:
+                raise AppError('RAG_CITATION_INVALID', '回答来源未通过校验，请核对参考资料后重新提问。', 503)
+            return {'cited_source_ids':cited}
+
+        source = answer_events(self.model.stream(messages), self.agent_id, self.settings, finalize=finalize)
+        try:
+            async for event in source:
+                yield event
+        finally:
+            await source.aclose()

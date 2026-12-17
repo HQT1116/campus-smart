@@ -143,8 +143,10 @@ async def test_audit_write_failure_prevents_domain_query(tools):
         raise RuntimeError('storage unavailable')
     audit.start = cannot_audit
     adapter.list_bills = None  # Any query would fail differently.
-    with pytest.raises(RuntimeError, match='storage unavailable'):
+    with pytest.raises(AppError) as failure:
         await execute(tools)
+    assert failure.value.code=='TOOL_AUDIT_UNAVAILABLE'
+    assert 'storage unavailable' not in failure.value.message
     assert not events
 
 

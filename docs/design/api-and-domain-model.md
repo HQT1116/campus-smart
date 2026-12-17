@@ -1,6 +1,14 @@
 # API 与领域模型设计
 
-更新日期：2026-12-15。本文件汇总当前契约；历史实施数字见各模块实施记录，开发进度见 [ROADMAP](../ROADMAP.md)。
+2026-12-17 三级记忆新增契约（**方案已编写，尚无代码**）：见 [技术方案](three-level-memory.md#8-数据模型与迁移) 和 [计划](../superpowers/plans/2026-12-17-three-level-memory.md)。拟新增工作策略/边界、5张记忆表与0007迁移；管理接口GET /api/v1/memories、GET /api/v1/memories/{memory_id}、PATCH /api/v1/memories/preferences/{preference_key}、DELETE /api/v1/memories/{memory_id}，更正/删除带Idempotency-Key和expected_version。新增独立memory_status SSE及消息/run的memory_activity安全字段，保持metadata v1–v4不变。参数错误沿用400；当前接口/表仍以下方已实现内容为准，不将计划端点当作已上线。
+
+2026-12-17协议总览：metadata v1为旧knowledge，v2为auto单目标，v3为M1，v4为M2a批次/步骤/报告；幂等指纹仍为v2。0005增加ToolCall.task_id，0006增加ToolCall.step_no与AgentStep。跨会话记忆没有表或API；以下早期阶段“无迁移”只适用于该阶段。
+
+2026-12-17 M2a已实现、默认关闭：Planner分批规划/复评/合并与有界重规划、子Agent统一结构化ReAct、可信结果/证据和跨批绑定；新增metadata v4、批次/步骤SSE与0006审计。旧显式/单目标与M1继续兼容。实际模块、接口投影、验证与限制见 [设计](planner-react-orchestration.md) 和 [实施记录](../implementation-planner-react.md)。代码默认关闭不等于本机未启用：本机数据库现为0006，用户当前配置已开启M2a并反馈简单试用可用；默认值、磁盘配置与验收范围见 [交接](../HANDOFF.md)。下一模块为三级记忆，见 [开发准备](three-level-memory.md)；跨会话记忆尚未实现。
+
+更新日期：2026-12-17（原单目标/路由设计正文保留2026-12-16阶段边界）。本文件汇总当前契约及专业 Agent/auto 增量；历史实施数字见各模块实施记录，开发进度见 [ROADMAP](../ROADMAP.md)。
+
+多 Agent M1 已实现，默认关闭：请求仍为原 auto，独立 intent/route 只读边界不变；metadata v3、规划/任务 SSE、可空 ToolCall.task_id 与 Alembic 0005_tool_task_id 已加入代码。沿用一个父 run/assistant、幂等 v2、服务端身份和独立 HTTP 确认。本机库已为0006；其他环境启动新后端前先核对并应用head。当前开关/验收见交接。完整字段、状态/权限和旧版本兼容见 [技术设计](multi-agent-orchestration.md)，验证见 [实施记录](../implementation-multi-agent.md)。
 
 ## 边界
 
@@ -8,7 +16,7 @@ FastAPI 路由只负责协议转换和依赖注入；领域服务负责会话、
 
 ## 核心模型
 
-当前模型为 Conversation、Message、ChatRun、RAG 知识库模型、ToolCall、Venue、BusinessDraft、BusinessPreview、Reservation、Bill、BusinessEvent。User 与通用 AuditEvent 尚未实现。私人资源必须有可校验的用户归属；消息通过会话和运行关联用户。业务 idempotency_key 保存在 BusinessPreview，结果以 preview_id 关联，不在 Reservation/Bill 重复保存；聊天运行用 (conversation_id, client_request_id) 去重。状态由服务端约束，禁止用模型自由文本驱动状态机。
+当前模型为 Conversation、Message、ChatRun、RAG 知识库模型、ToolCall、AgentStep、Venue、BusinessDraft、BusinessPreview、Reservation、Bill、BusinessEvent。User 与通用 AuditEvent 尚未实现。私人资源必须有可校验的用户归属；消息通过会话和运行关联用户。业务 idempotency_key 保存在 BusinessPreview，结果以 preview_id 关联，不在 Reservation/Bill 重复保存；聊天运行用 (conversation_id, client_request_id) 去重。状态由服务端约束，禁止用模型自由文本驱动状态机。
 
 实现状态（2026-12-15）：已落库聊天、RAG、ToolCall（0003），以及阶段 5 的 Venue、BusinessDraft、BusinessPreview、Reservation、Bill、BusinessEvent（0004）。User/正式认证和通用 AuditEvent 留到后续；业务为持久化模拟数据。幂等键保存在 BusinessPreview，与结果及业务审计同事务提交。
 
@@ -18,11 +26,19 @@ FastAPI 路由只负责协议转换和依赖注入；领域服务负责会话、
 
 ## 当前聊天与 RAG 契约
 
-聊天请求可选 answer_mode=chat|knowledge|tools，默认 chat；auto 尚未实现。版本 2 幂等指纹包括会话、模式和规范化文本，旧版本仅按旧规则匹配 chat。knowledge 模式的 retrieval_result 在证据元数据持久化后、文本前返回 status、knowledge_base_revision、sources、degraded_steps；done 返回 answer_status 和 cited_source_ids。历史/快照通过消息 metadata 恢复来源，完成状态仍以最终事务提交为前提。tools 模式使用六项静态查询/预览工具，确认不注册为模型工具。
+2026-12-16 新增独立 POST /api/v1/intent/route：正文 conversation_id/message，返回 IntentRoute（single_agent/multi_agent/clarification、intents、target_agents、独立 scores、reason_code、source、elapsed_ms、context_version、execution_status=not_dispatched）。复用服务端身份，先校验会话归属；默认 INTENT_ENABLED=false。仅作决策，不创建 ChatRun/消息或业务状态，不改现有聊天幂等。完整类型和错误见 [意图路由设计](intent-routing.md)。
+
+聊天请求可选 answer_mode=chat|knowledge|tools|auto，默认 chat。版本 2 幂等指纹包括会话、模式和规范化文本，旧版本仅按旧规则匹配 chat。knowledge 模式的 retrieval_result 在证据元数据持久化后、文本前返回 status、knowledge_base_revision、sources、degraded_steps；done 返回 answer_status 和 cited_source_ids。历史/快照通过消息 metadata 恢复来源，完成状态仍以最终事务提交为前提。tools 模式使用六项静态查询/预览工具，确认不注册为模型工具。
 
 新增 `GET /api/v1/knowledge/chunks/{chunk_id}`，鉴权后读取公共库中仍启用文档的已发布/退役片段；其他情况统一 404，不返回本机路径。无证据为 completed 的资料不足答复，技术失败为 failed/error。详细字段见 [RAG 设计](rag.md)。
 
 2026-12-15 3C：retrieval_result 可附 needs_clarification:boolean；degraded_steps 枚举为 rewrite_unavailable、bm25_unavailable、dense_unavailable、rerank_unavailable。非空降级列表写入消息 metadata 并由历史/快照恢复。需要澄清时 status=no_evidence，保存 completed/insufficient_evidence 的追问，无事实生成。其余来源字段、端点与数据库结构不变。
+
+## 专业 Agent 与 auto 接口（已实现）
+
+专业 Agent 与单意图 auto 的完整契约见 [新设计](specialist-agents-and-auto-chat.md)。已扩展 ChatRequest.answer_mode 为 chat|knowledge|tools|auto，默认仍 chat；不新建聊天端点。ChatService 在一次幂等运行内接受请求后分类，再通过静态注册表执行单目标。澄清只保存提示；多意图在新开关关闭时提示拆分，开启后按PLANNER_LOOP_ENABLED选择M1或M2a。独立 intent/route 仍只读。
+
+已新增 routing_result/agent_start SSE，auto done 带 execution 摘要，error 通过结构化错误与快照恢复终态。该单目标阶段 auto metadata schema_version=2（routing/execution/knowledge/preview_ids），旧 knowledge v1 保留；不增加表、列、迁移或指纹版本，现有 payload_hash_version=2 继续包含请求模式。源码与测试已覆盖上述单目标契约；M1/v3与M2a/v4另见开头总览，当前本机配置与进程边界见交接；验证见 [实施记录](../implementation-specialist-agents-auto.md)。
 
 ## 通用错误约定
 

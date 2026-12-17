@@ -1,5 +1,13 @@
 # 前端工作台设计
 
+2026-12-17 三级记忆界面（待实现）：计划加入折叠MemoryPanel，查看情景/偏好、定位来源、主动编辑偏好与删除，并显示API错误。自动提取偏好无确认弹窗；聊天活动通过memory_status与memory_activity恢复，只显示状态，不默认展开长期正文。删除长期记录不等于删除聊天历史。见 [新方案](three-level-memory.md#9-管理-api活动与前端) 和 [计划](../superpowers/plans/2026-12-17-three-level-memory.md)。
+
+2026-12-17 M2a已实现、默认关闭：Planner分批规划/复评/合并与有界重规划、子Agent统一结构化ReAct、可信结果/证据和跨批绑定；新增metadata v4、批次/步骤SSE与0006审计。旧显式/单目标与M1继续兼容。实际模块、接口投影、验证与限制见 [设计](planner-react-orchestration.md) 和 [实施记录](../implementation-planner-react.md)。代码默认关闭不等于本机未启用：本机数据库现为0006，用户当前配置已开启M2a并反馈简单试用可用；默认值、磁盘配置与验收范围见 [交接](../HANDOFF.md)。下一模块为三级记忆，见 [开发准备](three-level-memory.md)；跨会话记忆尚未实现。
+
+2026-12-16 多 Agent M1 已实现：一次 auto 请求，按规划/任务 SSE 与 metadata v3 展示任务状态、部分成功及安全错误，按 task_id 分组来源和工具。子文本完整校验后发布任务结果，父正文按计划顺序汇总；刷新/断流通过 GET 恢复，不重发 POST。真实预览经授权 API 恢复并分别确认。组件编译渲染与状态/确认交互测试通过，本轮未运行浏览器端到端。见 [技术设计](multi-agent-orchestration.md) 与 [实施记录](../implementation-multi-agent.md)。
+
+2026-12-16 已实现增量：新增可选“自动”模式，初始仍 chat。支持 routing_result/agent_start，区分旧 KnowledgeMetadata 和 auto metadata v2，恢复能力/执行状态、嵌套来源与预览引用；M1 开关关闭时 auto 多意图显示拆分提示，状态未执行。业务 Agent 产生的预览仍从当前会话授权 API 读取并独立确认，聊天失败后也可恢复已保存预览。详细时序、事件校验与验收见 [专业 Agent 与自动聊天设计](specialist-agents-and-auto-chat.md)，实现顺序见 [计划](../superpowers/plans/2026-12-16-specialist-agents-auto.md)。实现与测试见 [实施记录](../implementation-specialist-agents-auto.md)；本轮未重新运行浏览器验收。
+
 2026-12-15 请求失败处理：JSON API 的空响应、截断 JSON 或无效响应结构统一转为 ApiError，不向页面暴露浏览器解析异常或原始响应正文。非成功 HTTP 响应缺少合法 JSON 错误时显示服务不可用提示；成功 HTTP 响应缺少 data/error 结构时报告响应无效，不当作空数据成功。合法后端错误继续保留 code/message/details。聊天和业务共用此处理，不自动重放 POST。
 
 2026-12-15 阶段 5：导航“我的预约”“账单中心”接入 BusinessPanel 表单/查询/预览/确认/取消/结果列表。校园服务聊天结束或恢复后读取当前会话预览，展示完整场馆/日期/时段或账单类型/金额/截止日期，确认只发送 preview_id/confirmed/idempotency_key。重复点击合并在途请求，主动重试复用同一预览 key；刷新只 GET。前端校验预览字段、显示 API 错误，切换会话清除旧卡片并拒绝迟到结果。业务表单可独立于模型使用。确认卡片替代早期弹窗设计。
@@ -10,7 +18,7 @@
 
 2026-12-08：RAG 3A 增加“普通对话 / 校园资料”选择，发送时固定本轮模式。`retrieval_result` 展示候选证据，done 后以 cited_source_ids 标记实际引用；历史与运行快照恢复消息 metadata。来源卡片按需读取片段正文并显示错误，正文纯文本渲染，来源链接仅允许无凭据的 http/https。流未完成的来源显示待确认，停止或切换会话继续使用既有恢复规则。
 
-Vue 3 工作台包含会话列表、聊天区、工具状态卡片、来源引用、业务确认卡片及预约/账单区域。当前只有 /workbench 工作台路由，预约/账单是同一页面内的 BusinessPanel 分区，没有独立 URL；会话 ID 同步到 ?conversation= 并以 localStorage 恢复。Pinia 保存会话与业务状态，API 客户端统一处理 SSE、错误和演示用户上下文。问答模式仍手动选择，自动路由是下一模块。
+Vue 3 工作台包含会话列表、聊天区、工具状态卡片、来源引用、业务确认卡片及预约/账单区域。当前只有 /workbench 工作台路由，预约/账单是同一页面内的 BusinessPanel 分区，没有独立 URL；会话 ID 同步到 ?conversation= 并以 localStorage 恢复。Pinia 保存会话与业务状态，API 客户端统一处理 SSE、错误和演示用户上下文。2026-12-16 已实现独立意图路由 API，当前页面不调用该接口；工作台可选择 auto，由聊天服务内部分类，单目标执行专业Agent，多目标按开关进入M1/M2a或拆分，前端不预先调用独立路由接口。
 
 历史状态（2026-12-08）：当时只有会话列表、聊天区、模式选择和来源引用。工具状态卡片及业务页面已在阶段 4/5 补齐，以本文最新增量为准。
 

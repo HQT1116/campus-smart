@@ -1,5 +1,9 @@
 # 场馆与账单工具设计
 
+2026-12-17 M2a已实现、默认关闭：Planner分批规划/复评/合并与有界重规划、子Agent统一结构化ReAct、可信结果/证据和跨批绑定；新增metadata v4、批次/步骤SSE与0006审计。旧显式/单目标与M1继续兼容。实际模块、接口投影、验证与限制见 [设计](planner-react-orchestration.md) 和 [实施记录](../implementation-planner-react.md)。代码默认关闭不等于本机未启用：本机数据库现为0006，用户当前配置已开启M2a并反馈简单试用可用；默认值、磁盘配置与验收范围见 [交接](../HANDOFF.md)。下一模块为三级记忆，见 [开发准备](three-level-memory.md)；跨会话记忆尚未实现。
+
+2026-12-16 多 Agent M1 已实现，默认关闭：每类业务 Agent 最多一个任务，避免同一 (conversation_id, kind) 草稿混写；场馆与账单可独立并行。工具审计含服务端 task_id，预览校验匹配任务；回答失败后仍按成功审计恢复已保存预览。Planner/聊天不能确认预览，每份由用户分别确认并使用独立幂等键。M1引入0005，本机库现为0006；M2a还按持久化状态恢复预览，不能重放prepare；见 [技术设计](multi-agent-orchestration.md) 和 [实施记录](../implementation-multi-agent.md)。
+
 ## 阶段 5 实施契约（2026-12-15）
 
 业务改为 SQL 持久化的模拟服务，使用 Alembic 0004_business 建表并初始化 gym-a/court-b 两个场馆。预约仅支持 18:00–19:00、19:00–20:00 两个单独时段；日期按 Asia/Shanghai 校验，禁止过去日期。账单类型为 facility_fee、utilities、other，金额大于零、不超过 100000 元且最多两位小数，截止日期不得早于当天。服务层处理校验和状态转换，数据库适配器/仓储处理存取与锁。

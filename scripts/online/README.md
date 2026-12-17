@@ -2,6 +2,14 @@
 
 显式运行的 HTTP 联调脚本，会读取项目根目录 .env 中的真实 LLM、Embedding 和本地重排配置并产生供应商费用。不会自动纳入 pytest 或 npm test。验收设计与判定见 [设计文档](../../docs/design/online-acceptance.md)，本轮结果见 [实施记录](../../docs/implementation-online.md)。
 
+专业 Agent/auto 的小规模隔离抽样使用独立入口，在根目录运行：
+
+```powershell
+& 'D:/condaenv/campus-smart/python.exe' -s scripts/online/auto.py
+```
+
+此入口只复制 LLM 配置，复用已安装后端依赖，在 .data/specialist-auto-online/<随机目录> 新建 Alembic SQLite，关闭 Redis、使用受控虚构检索证据，真实调用分类/回答/function calling。它不启动 Docker、不修改现有 .env、业务库、Redis、Chroma 或后端进程，不执行确认。每次最多 35 次模型调用，保留脱敏结果及隔离库；失败退出非零。它检验功能状态、引用和零业务结果写入，不替代真实浏览器/检索链路或正式质量测评。最终 9 场景与失败修正见 [auto 实施记录](../../docs/implementation-specialist-agents-auto.md)。以下章节针对原 run.py 全链路脚本。
+
 ## 运行条件
 
 - 使用已安装 backend 依赖的 Python；本机为 D:/condaenv/campus-smart/python.exe。
@@ -34,3 +42,7 @@ finally 清理自己创建的容器、卷和后端进程树，保留 .data/onlin
 - 认证、拒绝请求、限流或连接错误停止剩余在线调用并记 blocked。其他失败保留证据，不能通过反复重跑挑选成功结果。
 
 本脚本验证宿主后端的 HTTP/SSE 链路，没有驱动真实浏览器，也没有进行正式认证、付费账单、真实校园预约或并发压力测试。
+
+## 多 Agent M1 的验收边界
+
+M1 代码与自动化已完成，但本轮没有真实供应商多 Agent 抽样，也未新增 multi.py 在线脚本。auto.py 属于单目标阶段，验证多意图拆分的基线；使用时保持 MULTI_AGENT_ENABLED=false，不能将其通过结果当作 Planner/并行的验收。未来多任务真实抽样应单独设计场景与独立数据，核对计划分配、语义依赖拒绝、成功/失败结果及逐项预览确认，并记录实际请求次数。当前证据与启动前迁移 0005 要求见 [多 Agent 实施记录](../../docs/implementation-multi-agent.md)。

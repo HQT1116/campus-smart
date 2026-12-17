@@ -79,6 +79,7 @@ class BusinessWorkflowService:
                     BusinessPreview.kind == kind, BusinessPreview.status == 'pending_confirmation').with_for_update())).all()
                 for row in old:
                     if not reset and not missing and row.fields == merged and row.expires_at > now:
+                        await self._correlate_preview(session,context,row.id)
                         return preview_view(row, now)
                     row.status = 'cancelled'
                     session.add(BusinessEvent(id=str(uuid4()),user_id=user,preview_id=row.id,kind=kind,action='cancelled'))
@@ -89,7 +90,19 @@ class BusinessWorkflowService:
             session.add(row)
             await session.flush()
             session.add(BusinessEvent(id=str(uuid4()),user_id=user,preview_id=row.id,kind=kind,action='previewed'))
+            await self._correlate_preview(session,context,row.id)
             return preview_view(row, now)
+
+    async def _correlate_preview(self,session,context,preview_id):
+        # Commit the preview reference atomically with the preview. A lost response
+        # or failed tool projection must never cause a second prepare request.
+        if context is None or getattr(context,'step_no',None) is None: return
+        from app.models.tools import ToolCall
+        call=await session.scalar(select(ToolCall).where(ToolCall.run_id==context.run_id,
+            ToolCall.user_id==context.user_id,ToolCall.conversation_id==context.conversation_id,
+            ToolCall.task_id==context.task_id,ToolCall.step_no==context.step_no,ToolCall.status=='running'))
+        if call is None: raise AppError('TOOL_AUDIT_UNAVAILABLE','预览审计关联无效。',503)
+        call.result_summary={'preview_id':preview_id,'preview_committed':True}
 
     async def get(self, user, identity):
         async with self.repo.db.session() as session:

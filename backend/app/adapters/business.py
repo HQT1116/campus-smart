@@ -32,6 +32,24 @@ class SQLBusinessAdapter:
     def __init__(self, database):
         self.db = database
 
+    async def runtime_bills(self, user):
+        from sqlalchemy import select
+        from app.models.business import Bill
+        async with self.db.session() as s:
+            rows=(await s.scalars(select(Bill).where(Bill.user_id==user)
+                .order_by(Bill.created_at.desc(),Bill.id).limit(21))).all()
+            return [dict(bill_id=r.id,user_id=r.user_id,bill_type=r.bill_type,amount=r.amount,
+                due_date=r.due_date,status=r.status) for r in rows]
+
+    async def runtime_reservations(self, user):
+        from sqlalchemy import select
+        from app.models.business import Reservation
+        async with self.db.session() as s:
+            rows=(await s.scalars(select(Reservation).where(Reservation.user_id==user)
+                .order_by(Reservation.created_at.desc(),Reservation.id).limit(21))).all()
+            return [dict(reservation_id=r.id,user_id=r.user_id,venue_id=r.venue_id,date=r.date,
+                start_time=r.start_time,end_time=r.end_time,status=r.status) for r in rows]
+
     async def list_venues(self):
         from sqlalchemy import select
         from app.models.business import Venue

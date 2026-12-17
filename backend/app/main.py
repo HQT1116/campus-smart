@@ -17,9 +17,18 @@ from app.adapters.memory import RedisMemoryStore
 from app.repositories.chat import ChatRepository
 from app.services.memory import MemoryService
 from app.services.chat import ChatService
+from app.services.intent import IntentRoutingService
 from app.repositories.tools import ToolRepository
 from app.services.tools import ToolExecutor
 from app.services.agent import AgentService
+from app.services.agent import specialist_policy
+from app.services.agents.base import AgentRegistry
+from app.services.agents.general import GeneralAgent
+from app.services.agents.knowledge import KnowledgeAgent
+from app.services.agents.business import BusinessAgent
+from app.services.dispatch import SingleAgentDispatcher
+from app.services.planner import PlannerService
+from app.services.orchestration import MultiAgentOrchestrator
 from app.services.business import BusinessQueryService
 from app.adapters.business import SQLBusinessAdapter
 from app.repositories.business import BusinessRepository
@@ -28,17 +37,20 @@ from app.api.chat import router as chat_router
 from app.api.demo import router as demo_router
 from app.api.health import router as health_router
 from app.api.knowledge import router as knowledge_router
+from app.api.intent import router as intent_router
 
 log = logging.getLogger(__name__)
 
 
-def create_app(settings=None, llm=None, cache=None, rag=None):
+def create_app(settings=None, llm=None, cache=None, rag=None, intent_classifier=None, agent_registry=None, planner_model=None,
+               planner_loop_model=None, action_model=None):
     settings = settings or Settings()
     database = Database(settings.mysql_url)
     repo = ChatRepository(database, settings)
     model = llm if llm is not None else (OpenAIModel(settings) if settings.model_configured else None)
     cache = cache if cache is not None else RedisMemoryStore(settings)
     memory = MemoryService(repo, cache, model, settings)
+    intent = IntentRoutingService(repo, intent_classifier if intent_classifier is not None else model, settings)
     knowledge_repo = None
     embedding = vector = lexical = reranker = None
     if settings.rag_enabled:
@@ -61,13 +73,32 @@ def create_app(settings=None, llm=None, cache=None, rag=None):
     workflow = BusinessWorkflowService(BusinessRepository(database, repo))
     executor = ToolExecutor(business, tool_repo, settings, workflow=workflow)
     agent = AgentService(model, executor, settings) if settings.agent_enabled else None
-    chat = ChatService(repo, memory, model, settings, rag, agent)
+    registry = agent_registry if agent_registry is not None else AgentRegistry([
+        GeneralAgent(memory, model, settings), KnowledgeAgent(memory, rag, model, settings),
+        *[BusinessAgent(identity, memory, AgentService(model, executor, settings, specialist_policy(identity)), settings)
+          for identity in ('venue_agent','billing_agent')]])
+    dispatcher=SingleAgentDispatcher(registry,repo)
+    planner=PlannerService(planner_model if planner_model is not None else model,settings)
+    orchestrator=MultiAgentOrchestrator(planner,dispatcher.executor,memory,repo,settings,tool_repo)
+    from app.adapters.agent_runtime import StructuredAgentModel
+    from app.repositories.agent_steps import AgentStepRepository
+    from app.services.react_runtime import ReActRuntime
+    from app.services.planner_loop import PlannerLoopService
+    from app.services.planner_loop_orchestration import PlannerLoopOrchestrator
+    structured=StructuredAgentModel(model)
+    step_repo=AgentStepRepository(database,repo)
+    runtime=ReActRuntime(action_model or structured,executor,rag,step_repo,repo,settings)
+    loop=PlannerLoopOrchestrator(PlannerLoopService(planner_loop_model or structured,settings),runtime,
+        memory,repo,settings,tool_repo,step_repo)
+    chat = ChatService(repo, memory, model, settings, rag, agent, intent=intent,
+                       dispatcher=dispatcher,orchestrator=orchestrator,planner_loop=loop)
 
     async def recover_once():
         try:
             await repo.recover()
             if database.engine:
                 await tool_repo.recover()
+                await step_repo.recover()
         except Exception as exc:
             log.warning("run_recovery_unavailable error_type=%s", type(exc).__name__)
 
@@ -108,10 +139,12 @@ def create_app(settings=None, llm=None, cache=None, rag=None):
     app = FastAPI(title="Campus Intelligent Service Platform", version="0.2.0", lifespan=lifespan)
     app.state.settings, app.state.database, app.state.repo = settings, database, repo
     app.state.chat, app.state.memory, app.state.cache = chat, memory, cache
+    app.state.intent = intent
     app.state.knowledge_repo = knowledge_repo
     app.state.tool_repo = tool_repo
     app.state.business, app.state.workflow = business, workflow
     app.state.tool_executor = executor
+    app.state.step_repo = step_repo
 
     @app.middleware("http")
     async def request_identity(request: Request, call_next):
@@ -150,6 +183,7 @@ def create_app(settings=None, llm=None, cache=None, rag=None):
     app.include_router(chat_router)
     app.include_router(demo_router)
     app.include_router(knowledge_router)
+    app.include_router(intent_router)
     return app
 
 

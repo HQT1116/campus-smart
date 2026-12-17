@@ -1,6 +1,6 @@
 # 疑难问题记录
 
-更新日期：2026-12-15。本文记录开发过程中排查成本较高的问题，每条包含现象、排查过程、根本原因、解决方案和预防措施，方便后续复用。
+更新日期：2026-12-17。本文记录开发过程中排查成本较高的问题，每条包含现象、排查过程、根本原因、解决方案和预防措施，方便后续复用。
 
 ## 记录规范
 
@@ -108,3 +108,11 @@ npm --prefix frontend test
 npm --prefix frontend run build
 git diff --check
 ~~~
+
+## MySQL3780：0006外键排序规则和部分DDL提交
+
+出现时间：2026-12-17。agent_steps外键创建失败，旧chat_runs为utf8mb4_bin，新表继承了不同的数据库默认排序规则。MySQL非事务DDL已提交tool_calls.step_no和索引，版本仍停在0005。
+
+[0006迁移](../backend/migrations/versions/0006_agent_steps.py)已修复，新表沿用旧表InnoDB/utf8mb4/utf8mb4_bin；检查本迁移已创建对象结构后补齐缺失项，冲突明确拒绝。直接升级、部分DDL重入及升降级在隔离MySQL验证，本机随后升级0006且旧数据计数/原字段哈希一致，见 [实施记录](implementation-planner-react.md)。
+
+其他环境先备份、核对current及实际对象，再用修复版执行Alembic upgrade head。不要stamp、关闭外键检查、删除业务表或改历史迁移。本机已到head，无需再次迁移；新迁移应匹配被引用列类型和排序规则，并考虑非事务DDL中断恢复。

@@ -38,7 +38,32 @@ class Settings(BaseSettings):
     redis_socket_timeout_seconds: float = Field(default=1, gt=0)
     checkpoint_interval_seconds: float = Field(default=1, gt=0)
     checkpoint_characters: int = Field(default=1024, ge=1)
+    intent_enabled: bool = False
+    intent_timeout_seconds: float = Field(default=5, gt=0, le=30, allow_inf_nan=False)
+    intent_min_confidence: float = Field(default=0.70, gt=0, le=1, allow_inf_nan=False)
+    intent_input_max_tokens: int = Field(default=6000, ge=256)
     agent_enabled: bool = False
+    multi_agent_enabled: bool = False
+    planner_loop_enabled: bool = False
+    runtime_input_max_tokens: int = Field(default=24000,ge=4096,le=96000)
+    planner_max_rounds: int = Field(default=3,ge=1,le=3)
+    planner_max_total_tasks: int = Field(default=8,ge=1,le=8)
+    planner_max_tasks_per_round: int = Field(default=4,ge=1,le=4)
+    planner_review_timeout_seconds: float = Field(default=8,gt=0,le=15,allow_inf_nan=False)
+    planner_compose_timeout_seconds: float = Field(default=12,gt=0,le=20,allow_inf_nan=False)
+    react_max_steps: int = Field(default=4,ge=1,le=5)
+    react_max_retrievals: int = Field(default=2,ge=1,le=2)
+    orchestration_max_tool_calls: int = Field(default=16,ge=1,le=16)
+    orchestration_max_llm_calls: int = Field(default=40,ge=1,le=40)
+    orchestration_finalize_reserve_seconds: float = Field(default=8,ge=5,allow_inf_nan=False)
+    multi_agent_max_tasks: int = Field(default=4,ge=2,le=4)
+    multi_agent_max_concurrency: int = Field(default=2,ge=1,le=4)
+    planner_timeout_seconds: float = Field(default=8,gt=0,le=15,allow_inf_nan=False)
+    planner_input_max_tokens: int = Field(default=6000,ge=256)
+    planner_output_max_tokens: int = Field(default=2048,ge=256,le=4096)
+    multi_agent_task_timeout_seconds: float = Field(default=35,gt=0,le=60,allow_inf_nan=False)
+    multi_agent_max_tool_calls: int = Field(default=8,ge=1,le=16)
+    multi_agent_finalize_reserve_seconds: float = Field(default=5,ge=2,allow_inf_nan=False)
     agent_max_steps: int = Field(default=3, ge=1, le=5)
     agent_max_tool_calls: int = Field(default=4, ge=1, le=8)
     agent_timeout_seconds: float = Field(default=30, gt=0, le=60)
@@ -98,6 +123,23 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_limits(self):
+        if self.planner_loop_enabled:
+            if not self.intent_enabled or not self.multi_agent_enabled:
+                raise ValueError('PLANNER_LOOP_ENABLED requires INTENT_ENABLED and MULTI_AGENT_ENABLED')
+            required=(self.intent_timeout_seconds+self.memory_summary_timeout_seconds
+                +(self.planner_max_rounds+1)*self.planner_review_timeout_seconds
+                +self.planner_max_rounds*math.ceil(self.planner_max_tasks_per_round/self.multi_agent_max_concurrency)*self.multi_agent_task_timeout_seconds
+                +self.planner_compose_timeout_seconds+self.orchestration_finalize_reserve_seconds)
+            if required>self.chat_total_timeout_seconds or self.run_lease_seconds<self.chat_total_timeout_seconds+30:
+                raise ValueError('Planner loop budgets exceed parent timeout or lease grace')
+        if self.multi_agent_max_concurrency>self.multi_agent_max_tasks:
+            raise ValueError('MULTI_AGENT_MAX_CONCURRENCY exceeds task limit')
+        if self.multi_agent_enabled:
+            required=(self.intent_timeout_seconds+self.memory_summary_timeout_seconds+self.planner_timeout_seconds
+                +math.ceil(self.multi_agent_max_tasks/self.multi_agent_max_concurrency)*self.multi_agent_task_timeout_seconds
+                +self.multi_agent_finalize_reserve_seconds)
+            if required>self.chat_total_timeout_seconds:
+                raise ValueError('Multi-agent budgets exceed CHAT_TOTAL_TIMEOUT_SECONDS')
         if self.run_lease_seconds < self.chat_total_timeout_seconds + 10:
             raise ValueError("RUN_LEASE_SECONDS must exceed CHAT_TOTAL_TIMEOUT_SECONDS by at least 10")
         if self.memory_max_messages % 2 or self.memory_max_messages < self.memory_recent_turns * 2:

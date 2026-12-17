@@ -1,16 +1,20 @@
 # 校园智能服务平台 PRD
 
+**下一增量：三级记忆，方案和计划已编写，代码尚未实现。** 用户确定未压缩 completed 消息达到或超过15条，严格取最早5条，经LLM摘要写入私人向量库并最终SQL提交后退出工作记忆，MySQL原始历史保留；偏好由模型自动总结，无需询问。Planner/四专业Agent初始只见未压缩原文，情景和偏好必须主动检索。见 [技术方案](design/three-level-memory.md) 与 [开发计划](superpowers/plans/2026-12-17-three-level-memory.md)。历史不得授予权限、代替实时查询或明确确认；私人记忆与公共RAG隔离。
+
+2026-12-17 M2a代码已实现：Planner规划/分配→分批并行→批后复评/有界重规划→最终合并，四类子Agent采用统一结构化ReAct协议。默认关闭新策略，业务预览仍由用户独立确认；验证和限制见 [实施记录](implementation-planner-react.md)。
+
 ## 产品目标
 
 为学生提供统一的智能客服入口，支持校园资料问答、场馆查询与模拟预约、账单查询与模拟创建。后端使用 FastAPI，前端使用 Vue 3；Agent 负责理解请求，RAG 提供有来源的校园资料答案，业务工具负责受控的模拟操作。
 
 ## MVP 范围
 
-首版完成演示用户的对话、RAG 问答、多轮记忆、场馆可用性查询和模拟预约、账单查询和模拟创建。写操作必须先预览，再由用户明确确认；会话、消息、工具调用和业务结果可追踪。真实统一认证、真实校园系统、真实 arXiv、独立 MCP、多 Agent Orchestrator 和高并发优化放到后续阶段。
+首版完成演示用户的对话、RAG 问答、多轮记忆、场馆可用性查询和模拟预约、账单查询和模拟创建。写操作必须先预览，再由用户明确确认；会话、消息、工具调用和业务结果可追踪。真实统一认证、真实校园系统、真实 arXiv、独立 MCP 和高并发优化属于后续能力。首版之后已增量实现多Agent M1；Planner闭环与统一ReAct（M2a）已实现，默认关闭。
 
 ## 实现状态
 
-截至 2026-12-15：
+截至 2026-12-17（各阶段验证日期见对应记录）：
 
 - 阶段 5：已实现 SQL 模拟业务、多轮草稿、不可变预览、按钮确认、取消/过期、幂等写入、时段冲突保护及结果恢复；真实浏览器、专用 MySQL/Redis 已通过。2026-12-15 真实模型多轮预览、文字不确认、独立确认、幂等隔离及结果自然语言查询通过，最终回复标记泄漏已修复并复验，见 [在线记录](implementation-online.md) 与 [业务记录](implementation-business.md)。
 
@@ -18,9 +22,11 @@
 - 阶段 6 主线：默认镜像构建、RAG/Embedding/Agent 配置与数据卷、空卷迁移及全栈运行、nginx SSE、业务确认和重建恢复验收通过；专用真实 MySQL/Redis 两项自动化通过。可选 PDF/本地重排镜像和另一台实体机器验收单列；真实在线增量见 [在线记录](implementation-online.md)，交付边界见 [交付记录](implementation-delivery.md) 与 [运行手册](deployment.md)。
 - 阶段 4：已接入受控查询、权限、Schema、审计、预算和前端恢复；真实供应商查询/预览 function calling 及最终回复修复后的在线复验通过，确认由独立用户 HTTP 操作授权，见 [工具记录](implementation-tools.md) 和 [在线记录](implementation-online.md)。
 - RAG：3A/3B/3C 已实现与回归；真实文本/扫描 PDF、本地重排已有记录，2026-12-15 真实在线改写、混合检索/重排引用回答、重启后的实时检索无降级通过。正式质量测评与优化后置，见 [RAG 记录](implementation-rag.md) 与 [在线记录](implementation-online.md)。
-- 未开始：arXiv 检索、复杂多 Agent 编排和真实统一认证。
+- 未开始：arXiv 检索和真实统一认证。多 Agent M1 已实现并通过自动化，默认关闭；M2a跨批依赖已实现；M2b同批任意DAG与同域多笔预览继续后置。
 
-下一模块（用户于 2026-12-15 指定）：意图识别与自动路由，先完成路由，专业 Agent 和多 Agent 执行后续实现。2026-12-16 已形成 [路由设计草案](design/intent-routing.md)，建议先提供独立决策接口：单意图返回一个目标 Agent，多意图返回多个目标 Agent，意图不确定时返回澄清；不执行 Agent 或业务操作。独立接口或聊天 auto 接入范围、意图目录及分类方案待用户审阅。当前仍由客户端显式提交 answer_mode=chat|knowledge|tools；尚无自动意图接口、auto 模式或独立路由器。三路融合权重不沿用原始设想作为现行契约。见 [开发交接](HANDOFF.md)。
+2026-12-16 意图识别与自动路由：已按用户确认方案实现独立决策接口，单意图返回一个目标 Agent，多意图返回多个目标 Agent，不确定时返回澄清。定向测试和真实模型 7 个功能场景通过，完整验证记录见 [路由实施记录](implementation-intent-routing.md)。四专业 Agent 与可选 auto 已接入，多 Agent M1 见下文，默认关闭。具体契约见 [路由设计](design/intent-routing.md)。
+
+2026-12-16 专业 Agent 增量：四专业 Agent 统一封装、单意图执行与聊天/前端 auto 已实现，验证见 [实施记录](implementation-specialist-agents-auto.md)。该历史阶段多意图提示拆分；后续 M1 已实现，由独立开关启用。见 [专业 Agent 与自动聊天设计](design/specialist-agents-and-auto-chat.md) 和 [实施计划](superpowers/plans/2026-12-16-specialist-agents-auto.md)。
 
 ## 核心场景
 
@@ -30,17 +36,54 @@
 
 ## 功能需求
 
+2026-12-16 独立路由接口 POST /api/v1/intent/route 使用 general/knowledge/venue/billing 四类意图，严格简单表达规则 + 一次 LLM 多标签分类。返回 single_agent/multi_agent/clarification 和目标 Agent，不执行 Agent，不改变现有聊天模式、业务确认或幂等。开关 INTENT_ENABLED 默认 false；复用 LLM 配置，初始门槛 0.70 尚未正式校准。
+
 - 会话：创建、列出、读取会话和消息；Redis 保存近期上下文，MySQL 保存完整消息。
 - RAG：支持 Markdown/TXT/PDF 导入、哈希去重、版本标记、结构切片、可配置查询改写、Dense/BM25 召回、RRF、重排及相邻片段；答案引用可追踪来源，证据不足时说明资料不足。
 - 场馆：场馆列表、时间段可用性、预约预览和确认；缺少槽位时追问；确认使用幂等键。
 - 账单：账单查询、创建预览和确认；校验金额、类型和截止时间，并记录审计。
-- 意图路由（设计中）：识别一个或多个明确意图，生成受类型约束的单 Agent、多 Agent 或澄清决策。路由不授予工具和写权限，不把多意图等同于歧义；先实现路由，专业 Agent、任务拆分和结果聚合后续实现。候选 API/目录/算法见 [设计草案](design/intent-routing.md)，尚不能作为现有接口调用。
+- 意图路由：识别一个或多个明确意图，生成受类型约束的单 Agent、多 Agent 或澄清决策。路由不授予工具和写权限，不把多意图等同于歧义；专业 Agent 与多 Agent M1 已实现，默认关闭；M2a已支持跨批依赖，同批复杂DAG后置。API、目录与算法见 [设计](design/intent-routing.md)。
+
+### 专业 Agent 与单意图 auto（已实现）
+
+- general_agent 复用普通聊天，knowledge_agent 复用带来源的 RAG，venue_agent/billing_agent 分别限制场馆/账单工具；统一执行协议和错误，服务端注册表不可由用户或模型修改。
+- 聊天增加可选 answer_mode=auto，默认仍 chat；在同一个幂等运行内先分类、再单目标执行。显式 chat/knowledge/tools 保持兼容，前端不先请求独立路由接口。
+- 路由澄清时正常追问；多意图在 MULTI_AGENT_ENABLED=false 时提示拆分；开启后按PLANNER_LOOP_ENABLED选择M1或M2a。两者分别标记 needs_clarification/needs_split。
+- 缺日期等业务槽位交由对应 Agent 追问并合并既有 SQL 草稿。auto 可以生成业务预览，不能通过文字确认创建预约/账单。
+- SSE 与历史/快照恢复所选能力、执行状态、来源及预览引用。分类故障、目标不可用和执行失败返回结构化错误，不默默改派通用聊天。
+- 该单目标阶段只执行一个目标；多 Agent 任务拆分、并发、部分失败和汇总已在后续 M1 实现。单意图详细状态与接口以 [技术设计](design/specialist-agents-and-auto-chat.md) 为准。
 
 ## API v1
 
+### 三级记忆增量（待实现）
+
+新增本人长期记忆列表/详情、偏好更正和记忆删除接口；更正/删除带版本与幂等键。自动偏好不询问用户，用户可主动管理。新增memory_status SSE与历史/run快照的memory_activity安全活动字段，不返回检索词或命中正文，不改变metadata v1–v4。模型search_memory是内部只读能力，不新增可伪造身份的聊天搜索API。完整字段、权限/错误与生命周期见 [三级记忆技术方案](design/three-level-memory.md#9-管理-api活动与前端)。
+
+### 多 Agent 增量（M1 已实现，默认关闭）
+
+用户已选定由核心 Planner Agent 分配多意图任务，服务端调度独立子任务并行执行；一个子任务失败时保留其他成功结果，并明确标注失败事项，用户停止时取消整轮。完整契约见 [多 Agent 技术设计](design/multi-agent-orchestration.md)，代码任务见 [实施计划](superpowers/plans/2026-12-16-multi-agent-orchestration.md)。
+
+首个代码阶段 M1 支持 2–4 个独立任务、每个专业 Agent 最多一个、默认并发 2；计划须覆盖全部路由目标。遇到条件、跨任务依赖或同类多笔预览时提示拆分，本轮不执行子 Agent。M2a按新设计分批引用结构化结果并评估/重规划；M2b再做同批复杂DAG和同域多预览。独立路由接口与四种 answer_mode 不变，不增加客户端规划权限。
+
+部分成功使用父 run completed / aggregate_status partial_success，保留成功答复、资料来源和真实预览；失败事项有明确安全提示。所有子任务失败或规划协议无效是错误，不能当作成功。业务结果仍由用户逐项按钮确认，聊天不可批量确认。前端与历史须恢复每个子任务状态、来源、工具和已保存预览。
+
+已新增默认关闭的 MULTI_AGENT_ENABLED、metadata v3、规划/任务 SSE 与审计 task_id，M1迁移为0005_tool_task_id，当前代码head为0006_agent_steps。本机开发库已在备份后升级至0006；用户当前配置已开启M2a并反馈简单试用可用，正式验收范围见交接。旧 metadata v1/v2 保留兼容。自动化已完成；开启新行为须先迁移运行库、部署前后端并设置开关。验证边界见 [实施记录](implementation-multi-agent.md)。
+
+### Planner闭环与统一ReAct（M2a）
+
+- 每批独立任务并行，批末由Planner读取已提交TaskReport评估全部用户目标；继续时只补未完成任务，最后由Planner合并回答。无进展、能力不足、需要用户信息/确认或预算耗尽时停止并保留成果。
+- TaskReport分离execution_status与outcome，类型输出/证据/缺失事项可审计；后续任务只能绑定可信结构化输出，不能从自然语言答案提取金额或资源ID直接执行。
+- 四专业Agent接统一ReAct协议；通用可直接finish，资料可有限多次检索，业务保持工具白名单。模型动作无完整思维链，身份/权限/预算和业务确认仍由服务端控制。
+- 默认推荐最多3执行批、8任务、并发2，首规/复评至多4次，最终合并1次；具体配置/终止规则见 [新技术设计](design/planner-react-orchestration.md)。
+- 新metadata v4、步骤/批次SSE、0006审计迁移与默认关闭PLANNER_LOOP_ENABLED均已加入代码；兼容v1–v3与M1策略。完整开发步骤见 [计划](superpowers/plans/2026-12-17-planner-react-orchestration.md)。
+
+### 当前已实现的接口
+
 阶段 5：preview 返回持久化 preview_id 和完整 fields；confirm 正文改为 preview_id/confirmed=true/idempotency_key，拒绝历史直接写入正文。新增本人预约、业务预览查询/取消。Agent 仅查询与预览，不注册确认工具。
 
-当前契约：answer_mode 为 chat|knowledge|tools，默认 chat。工具白名单共六项：list_venues、check_availability、list_bills、list_reservations、preview_reservation、preview_bill。模型能查询及保存草稿/预览，业务结果只能由独立 HTTP 明确确认创建；没有 confirm_* 模型工具。SSE tool_start/tool_result 携带安全状态，历史/快照从 SQL 审计恢复。详见 [Agent 编排设计](design/agent-orchestration.md)。
+当前契约：answer_mode 为 chat|knowledge|tools|auto，默认 chat。工具白名单共六项：list_venues、check_availability、list_bills、list_reservations、preview_reservation、preview_bill。模型能查询及保存草稿/预览，业务结果只能由独立 HTTP 明确确认创建；没有 confirm_* 模型工具。SSE tool_start/tool_result 携带安全状态，历史/快照从 SQL 审计恢复。详见 [Agent 编排设计](design/agent-orchestration.md)。
+
+已实现的单目标auto阶段契约：answer_mode增加auto，仍默认chat；新增routing_result/agent_start SSE，auto done包含execution摘要，error保留结构化错误，终态通过快照恢复。单目标auto消息metadata使用schema_version=2，保留路由摘要、执行状态、嵌套资料来源及预览引用；旧knowledge metadata v1不变。该单目标阶段沿用幂等指纹v2且没有新增表/列或迁移；后续M1另增metadata v3和0005审计迁移，M2a新增v4/0006。独立intent/route仍只返回决策。单目标字段与错误见 [专业 Agent 与自动聊天设计](design/specialist-agents-and-auto-chat.md)。
 
 以下 3A/3B/3C 开发增量按历史阶段记录，出现的“后续/待完成”仅指当时；当前实现状态以上文及 ROADMAP 为准。
 
@@ -59,6 +102,7 @@
 | GET | `/conversations/{conversation_id}/messages` | 查看消息 |
 | POST | `/chat/stream` | SSE 聊天 |
 | GET | `/chat/runs/{run_id}` | 查询生成状态并恢复已保存回答 |
+| POST | `/intent/route` | 独立意图分类及目标 Agent 决策，不执行 Agent |
 | GET | `/knowledge/chunks/{chunk_id}` | 读取启用公共资料的指定版本片段 |
 | GET | `/venues` | 场馆列表 |
 | POST | `/venues/{venue_id}/availability` | 查询空闲时间 |
@@ -72,7 +116,9 @@
 | POST | `/bills/preview` | 账单预览 |
 | POST | `/bills/confirm` | 确认创建账单 |
 
-SSE 事件包括 `accepted`、`retrieval_result`（knowledge 模式）、`message_delta`、`tool_start`、`tool_result`、`error` 和 `done`，事件名与 JSON `type` 一致。聊天前显式创建会话，每次逻辑发送携带 `client_request_id`；同一会话一次只接受一个运行。断线后查询运行快照和历史，不自动重放生成。接口、状态及记忆规则详见 [聊天与记忆设计](design/chat-and-memory.md)。写接口必须由后端取得用户身份。
+SSE 事件包括 accepted、routing_result/agent_start（auto）、retrieval_result（knowledge 或 auto 资料目标）、`message_delta`、`tool_start`、`tool_result`、`error` 和 `done`，事件名与 JSON `type` 一致。聊天前显式创建会话，每次逻辑发送携带 `client_request_id`；同一会话一次只接受一个运行。断线后查询运行快照和历史，不自动重放生成。接口、状态及记忆规则详见 [聊天与记忆设计](design/chat-and-memory.md)。写接口必须由后端取得用户身份。
+
+M1多目标auto还包括planning_start、plan_result、task_start、task_retrieval_result、task_result和task_error，局部失败后继续接收其他任务结果。M2a新增orchestration_start、批次、ReAct步骤、planner_review和synthesis事件，payload与顺序以 [新设计第11节](design/planner-react-orchestration.md#11-sse前端与兼容发布) 为准，部署兼容v4的前后端后由服务端按开关选择策略。
 
 ## 数据与非功能要求
 
@@ -88,4 +134,4 @@ RAG 答案含来源；多轮预约保留槽位；未确认不产生写入；重�
 
 ## 后续规划
 
-优先开发意图识别与自动路由；自动模式的接口和三路融合方案先设计后实现。Orchestrator、MCP、真实 arXiv、统一认证、异步任务和独立 Chroma 服务仍是后续候选，不因出现在原始设想中就视为已经排期。正式认证必须先于公开部署，正式质量测评与优化继续后置。
+独立路由、四专业Agent、单意图auto和多Agent M1均已实现，相关新功能默认关闭。M2a现已实现：Planner首规/批后评估/最终合并/有界重规划，子Agent统一ReAct，以类型字段交换动作、观测、结果和证据；设计、实施计划与代码记录已同步。M2b同批复杂DAG/同域多笔预览、三路融合、复杂动态Orchestrator、MCP、真实arXiv、统一认证、异步任务和独立Chroma服务继续后置。正式认证必须先于公开部署，正式质量测评与优化继续后置。

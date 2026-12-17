@@ -1,0 +1,19 @@
+from app.services.agents.answer import answer_events
+
+
+class GeneralAgent:
+    agent_id = 'general_agent'
+
+    def __init__(self, memory, model, settings):
+        self.memory, self.model, self.settings = memory, model, settings
+
+    async def stream(self, context, *, task_context=None):
+        self.memory.validate_input(context.message, 'chat')
+        options = {'prepared':task_context.prepared,'task':task_context.task} if task_context else {}
+        messages = await self.memory.build(context.user_id, context.conversation_id, context.message, context.run_id, **options)
+        source = answer_events(self.model.stream(messages), self.agent_id, self.settings)
+        try:
+            async for event in source:
+                yield event
+        finally:
+            await source.aclose()

@@ -1,6 +1,14 @@
 # 技术文档入口
 
-更新日期：2026-12-16。新会话先读 [开发交接](HANDOFF.md)，当前模块为用户选定的意图识别与自动路由，已形成待审阅的 [技术草案](design/intent-routing.md)。阶段 1–6 主线及真实在线功能验收已有证据；正式质量测评和可选 local-rag Linux 镜像仍单列。
+**当前下一步：三级记忆。** [技术方案](design/three-level-memory.md) 与 [开发计划](superpowers/plans/2026-12-17-three-level-memory.md) 已编写，用户确定15条触发/最早5条归档、模型自动偏好和主动长期检索；代码未实现。[本次审计](documentation-audit.md) 区分本次设计与此前代码事实。M2a本机状态和代码验证见 [交接](HANDOFF.md)，“默认关闭”指代码默认值。
+
+2026-12-17 增量：[Planner闭环、结构化通信与子Agent ReAct（M2a）](design/planner-react-orchestration.md) 已实现，默认关闭；新增v4批次/步骤展示和0006迁移。[实施计划](superpowers/plans/2026-12-17-planner-react-orchestration.md) 与 [实施记录](implementation-planner-react.md) 记录验证、启用和限制。M2b继续后置。
+
+更新日期：2026-12-17。新会话先读 [开发交接](HANDOFF.md)，独立意图路由已实现，契约见 [技术设计](design/intent-routing.md)，验证见 [实施记录](implementation-intent-routing.md)。阶段 1–6 主线及真实在线功能验收已有证据；正式质量测评和可选 local-rag Linux 镜像仍单列。
+
+专业 Agent 与单意图自动聊天已实现：[技术设计](design/specialist-agents-and-auto-chat.md)、[实施计划](superpowers/plans/2026-12-16-specialist-agents-auto.md)、[实施记录](implementation-specialist-agents-auto.md)。单意图基线及多 Agent 开关关闭时，多意图提示拆分；开启后按PLANNER_LOOP_ENABLED选择M1或M2a。
+
+多 Agent M1 已实现：核心 Planner 分配独立任务、有界并行、部分失败保留结果、metadata v3 与前端恢复。默认关闭，代码迁移 head 0006_agent_steps，本机开发库已备份并迁移至0006，用户当前配置已开启M2a并反馈简单试用可用；正式验收边界见交接。[技术设计](design/multi-agent-orchestration.md)、[计划](superpowers/plans/2026-12-16-multi-agent-orchestration.md) 与 [实施记录](implementation-multi-agent.md) 已同步；真实多 Agent 功能验收与 M2a新设计见开头，M2b继续单列。
 
 ## 文档职责与阅读顺序
 
@@ -11,20 +19,22 @@
 | [ROADMAP.md](ROADMAP.md) | 当前进度、下一模块、待办 | 当前状态看这里；历史测试数字不替代最新验证 |
 | [PRD.md](PRD.md) | 产品范围、功能/API 摘要与验收目标 | 目标与实测结果分开，接口变更先同步设计 |
 | [design/](design/) | 现行模块契约与实现约束 | 开发前读所属模块；时间更早的增量注明历史边界 |
-| [implementation-online.md](implementation-online.md) | 最新真实在线功能证据 | 9 组、15 次响应及事实核对；没有正式质量评分 |
+| [implementation-online.md](implementation-online.md) | 2026-12-15真实在线历史证据 | 9 组、15 次响应及事实核对；没有正式质量评分 |
 | [implementation-delivery.md](implementation-delivery.md) | Docker 交付与依赖测试证据 | 默认镜像已验收，可选 local-rag 镜像未验收 |
 | 其他 implementation-*.md | 各阶段做过的工作、命令、失败及修复 | 正文中的“本轮”属于该历史阶段，当前状态看开头与 ROADMAP |
 | [deployment.md](deployment.md)、[README](../README.md)、[troubleshooting.md](troubleshooting.md) | 启动、维护与故障定位 | 源码开发和容器路径分开；/health 只表示存活 |
 | [documentation-audit.md](documentation-audit.md) | 本次文档一致性检查 | 记录修正、对照依据和仍保留的边界 |
-| [superpowers/plans/](superpowers/plans/) | 已执行的任务计划与审查原稿 | 历史资产，不能照旧“下一阶段”重做已完成模块 |
-| [智能客服.md](../智能客服.md) | 原始设想和讲解素材 | 不作为实现清单；多 Agent/MCP/画像等尚未实现 |
+| [superpowers/plans/](superpowers/plans/) | 实施计划、进度复选框与历史审查原稿 | 先读计划状态；auto 计划已执行，部署验证边界见实施记录，历史计划不能替代当前 ROADMAP |
+| [智能客服.md](../智能客服.md) | 原始设想和讲解素材 | 不作为实现清单；M1 已实现，M2a跨批依赖已实现，M2b/MCP/跨会话记忆/画像尚未实现 |
 
 发现实现与现行契约冲突时，应核对代码、Schema、迁移和实际验收证据并修正文档；不能仅因为旧文档或旧任务计划写过就修改已验证的业务边界。一个文档后段的历史失败不推翻开头引用的后续复验。
 
 ## 按模块查阅
 
-- 聊天/记忆：[设计](design/chat-and-memory.md)、[历史实施](implementation-chat.md)。
-- 意图识别与自动路由：[技术设计草案](design/intent-routing.md)，待审阅，本轮先做路由，专业 Agent 与多 Agent 执行后续实现。
+- 聊天/记忆：[设计](design/chat-and-memory.md)、[历史实施](implementation-chat.md)；下一阶段 [三级记忆技术方案](design/three-level-memory.md) 与 [开发计划](superpowers/plans/2026-12-17-three-level-memory.md) 已编写，尚未实现跨会话情景与偏好。
+- 意图识别与自动路由：[设计](design/intent-routing.md)、[实施记录](implementation-intent-routing.md)；独立路由保持只读，专业 Agent/auto 已实现，多 Agent M1 已实现，默认关闭。
+- 专业 Agent 与单意图自动聊天：[设计](design/specialist-agents-and-auto-chat.md)、[实施计划](superpowers/plans/2026-12-16-specialist-agents-auto.md)、[实施记录](implementation-specialist-agents-auto.md)；auto/四专业 Agent 已实现，多 Agent M1 已实现，默认关闭。
+- 多 Agent 规划与编排：[技术设计](design/multi-agent-orchestration.md)、[M1 开发计划](superpowers/plans/2026-12-16-multi-agent-orchestration.md)、[实施记录](implementation-multi-agent.md)；M1代码与自动化完成，默认关闭；[M2a闭环设计](design/planner-react-orchestration.md)/[新计划](superpowers/plans/2026-12-17-planner-react-orchestration.md)代码已实现、默认关闭，验证见实施记录。
 - RAG：[设计](design/rag.md)、[实施与运行](implementation-rag.md)、[在线证据](implementation-online.md)。
 - 受控 Agent：[设计](design/agent-orchestration.md)、[阶段 4 历史](implementation-tools.md)。
 - 预约/账单：[设计](design/venue-and-billing-tools.md)、[实施](implementation-business.md)。

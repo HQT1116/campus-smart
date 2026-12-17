@@ -1,5 +1,7 @@
 # 场馆与账单闭环 Implementation Plan
 
+> 历史计划提示（2026-12-17）：任务和授权文字属于当时阶段，不覆盖后续用户指令；状态见 [交接](../../HANDOFF.md)。M1/M2a已实现，本机库0006、当前配置已开启M2a且用户简单试用可用；三级记忆尚待详细设计。
+
 > 历史执行计划，阶段 5 已完成；阶段 6 默认交付与真实在线功能验收均已有证据。下面执行指令和“下一阶段 6”属于当时上下文，不重新触发任务。当前下一模块见 [HANDOFF](../../HANDOFF.md)。
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.

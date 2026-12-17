@@ -8,6 +8,22 @@ class BusinessQueryService:
     def __init__(self, adapter):
         self.adapter = adapter
 
+    async def runtime_bills(self, user):
+        from app.services.agent_results import normalize_amount_cents
+        rows=await self.adapter.runtime_bills(user)
+        if any(row.get('user_id')!=user for row in rows):
+            raise AppError('RESOURCE_FORBIDDEN','账单资源归属无效。',403)
+        return dict(items=[dict(bill_id=r['bill_id'],bill_type=r['bill_type'],
+            amount_cents=normalize_amount_cents(r['amount']),due_date=r['due_date'],status=r['status']) for r in rows[:20]],
+            complete=len(rows)<=20,simulated=True)
+
+    async def runtime_reservations(self, user):
+        rows=await self.adapter.runtime_reservations(user)
+        if any(row.get('user_id')!=user for row in rows):
+            raise AppError('RESOURCE_FORBIDDEN','预约资源归属无效。',403)
+        return dict(items=[{k:r[k] for k in ('reservation_id','venue_id','date','start_time','end_time','status')}
+                           for r in rows[:20]],complete=len(rows)<=20,simulated=True)
+
     async def list_venues(self):
         return VenueResult(items=await self.adapter.list_venues()).model_dump()
 

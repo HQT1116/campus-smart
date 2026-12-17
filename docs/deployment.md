@@ -1,6 +1,8 @@
 # 部署与运行交接
 
-更新日期：2026-12-15。设计边界见 [交付设计](design/delivery.md)，实测证据见 [交付实施记录](implementation-delivery.md)。Docker 用于可选的交付复现，日常开发继续按 README 使用现有 Python、Node、本机 MySQL 和已有 Redis。
+2026-12-17 M2a代码已实现，默认PLANNER_LOOP_ENABLED=false；metadata v4、步骤审计和0006_agent_steps已加入。新后端启动前应先升级到head，即使开关关闭也需要step_no列。启用参数见 [实施记录](implementation-planner-react.md)。本机开发库已按用户授权备份并升级到0006；用户当前配置已开启M2a、超时/租约300/330秒并反馈简单试用可用；本轮未改环境/重启，配置检查不证明进程加载状态，正式验收见交接。本机已到head，无需因切换会话重复迁移。
+
+更新日期：2026-12-17。设计边界见 [交付设计](design/delivery.md)，实测证据见 [交付实施记录](implementation-delivery.md)。Docker 用于可选的交付复现，日常开发继续按 README 使用现有 Python、Node、本机 MySQL 和已有 Redis。
 
 Windows 源码开发启用本地重排时，使用 README 的单进程启动命令，不加 --reload；事件循环不支持子进程会使重排不可用，详见 [排障记录](troubleshooting.md)。Docker Linux 运行方式不受这一 Windows 启动限制影响。
 
@@ -51,7 +53,7 @@ docker compose up -d --wait backend frontend
 docker compose ps
 ~~~
 
-迁移版本应包含 0004_business。应用不会自动建表；首次导入资料也必须在迁移之后。健康接口只检查存活，数据库、模型和检索可用性需要通过真实场景验证。
+迁移代码 head 现为 0006_agent_steps（包含0004_business和0005_tool_task_id）。新 ORM 会读取工具 task_id/step_no，即使 MULTI_AGENT_ENABLED=false 也须在启动新后端前完成迁移。应用不会自动建表；首次导入资料也必须在迁移之后。健康接口只检查存活，数据库、模型和检索可用性需要通过真实场景验证。
 
 - 前端：<http://127.0.0.1:8080>
 - API 文档：<http://127.0.0.1:8000/docs>
@@ -170,3 +172,9 @@ down 保留命名卷；down --volumes 清空该项目数据。交接同时记录
 日志按 10 MiB × 3 轮转。nginx 对 SSE 关闭缓冲，读写超时 300 秒；增大聊天总超时需同步代理。
 
 当前使用演示身份，仅适合本地演示。公开部署前接入正式登录、服务端身份、TLS、最小权限数据库账号、生产密钥和资源限制。APP_ENV 非 development 会拒绝演示身份。本阶段不代表公网生产部署完成。
+
+## 多 Agent M1 启用补充（2026-12-16）
+
+MULTI_AGENT_ENABLED 默认 false。运行库先备份并通过 Alembic upgrade head 迁移到head（0006），再部署可读取metadata v1–v4 的前端/后端；需要多任务时开启 INTENT_ENABLED 与 MULTI_AGENT_ENABLED，按任务启用 AGENT_ENABLED/RAG_ENABLED 并配置 LLM。预算默认值见 .env.example，Settings 在启用时检查父运行超时覆盖。源码迁移可在仓库根目录运行 D:/condaenv/campus-smart/python.exe -s -m alembic -c backend/alembic.ini upgrade head；容器沿用第 2 节命令。
+
+关闭新开关可停用新多任务请求，保留 task_id 列和 v3 历史读取能力。已有多任务记录时，不直接删列或换成无法解码 v3 的旧前端/后端。M1历史代码阶段仅自动化验证，当时未迁移开发库、启用真实配置、重启现有进程、付费抽样或重建Docker交付镜像；后续本机0006迁移已完成，见 [M2a实施记录](implementation-planner-react.md)。不能将旧镜像的阶段6成绩当作新增编排的交付验收。M1测试、启用和回退见 [实施记录](implementation-multi-agent.md)。
