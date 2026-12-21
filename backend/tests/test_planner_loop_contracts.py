@@ -52,3 +52,12 @@ def test_model_parser_rejects_duplicate_nonfinite_and_oversize_json(raw):
     from app.core.errors import AppError
     with pytest.raises(AppError) as error: parse_json(raw,ActionAdapter,24576,'AGENT_ACTION_INVALID')
     assert error.value.code=='AGENT_ACTION_INVALID'
+
+
+def test_model_parser_returns_structured_error_for_invalid_unicode():
+    from app.adapters.agent_runtime import parse_json
+    from app.core.errors import AppError
+    with pytest.raises(AppError) as error:
+        parse_json('\ud800',ActionAdapter,24576,'AGENT_ACTION_INVALID')
+    assert error.value.code=='AGENT_ACTION_INVALID'
+    assert error.value.details=={'reason':'json_invalid'}

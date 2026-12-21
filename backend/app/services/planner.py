@@ -34,8 +34,13 @@ class PlannerService:
         history=[{'role':r[0],'content':r[1]} for r in prepared.rows[-8:]]
         request=PlannerRequest(message=text,target_agents=route.target_agents,history=history,
             summary=prepared.summary_text,current_time=datetime.now(ZoneInfo('Asia/Shanghai')).isoformat())
-        if Utf8TokenCounter().count_messages(planning_messages(request))>self.settings.planner_input_max_tokens:
-            raise AppError('PLANNER_CONTEXT_LIMIT','任务规划上下文过长，请缩短问题或新建对话。',400)
+        if getattr(self,'memory',None):
+            request=request.model_copy(update={'memory_observations':await self.memory.recall(context,'planner',prepared)})
+        while Utf8TokenCounter().count_messages(planning_messages(request))>self.settings.planner_input_max_tokens:
+            if request.history: request=request.model_copy(update={'history':request.history[1:]})
+            elif len(request.memory_observations)>1: request=request.model_copy(update={'memory_observations':request.memory_observations[1:]})
+            elif request.memory_observations: request=request.model_copy(update={'memory_observations':[]})
+            else: raise AppError('PLANNER_CONTEXT_LIMIT','任务规划上下文过长，请缩短问题或新建对话。',400)
         try:
             async with asyncio.timeout(self.settings.planner_timeout_seconds):
                 response=await self.model.plan_tasks(request)

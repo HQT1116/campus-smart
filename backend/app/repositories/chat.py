@@ -112,6 +112,10 @@ class ChatRepository:
             from app.repositories.tools import ToolRepository
             tool_rows = await ToolRepository(self.db, self).list_for_runs(user, cid, list({m.run_id for m in rows}), session=s)
             items = [dict(message_view(m), tool_calls=tool_rows.get(m.run_id, []) if m.role == 'assistant' else []) for m in rows]
+            if hasattr(self,'memory_repo') and self.settings.three_level_memory_enabled:
+                activity=await self.memory_repo.activities(user,[m.run_id for m in rows],session=s)
+                for item in items:
+                    if item['role']=='assistant': item['memory_activity']=activity.get(item['run_id'],[])
             return {"items": items, "has_more": more,
                     "next_before_seq": rows[0].seq if more and rows else None}
 
@@ -124,10 +128,11 @@ class ChatRepository:
             u, a = await s.get(Message, r.user_message_id), await s.get(Message, r.assistant_message_id)
             from app.repositories.tools import ToolRepository
             tool_rows = await ToolRepository(self.db, self).list_for_runs(user, r.conversation_id, [rid], session=s)
+            activity=(await self.memory_repo.activities(user,[rid],session=s)).get(rid,[]) if hasattr(self,'memory_repo') and self.settings.three_level_memory_enabled else []
             return {"run_id": r.id, "conversation_id": r.conversation_id, "status": r.status,
                     "user_message_id": r.user_message_id, "assistant_message_id": r.assistant_message_id,
                     "user_message": dict(message_view(u), tool_calls=[]),
-                    "assistant_message": dict(message_view(a), tool_calls=tool_rows.get(rid, [])),
+                    "assistant_message": dict(message_view(a), tool_calls=tool_rows.get(rid, []),memory_activity=activity),
                     "error_code": r.error_code, "error_message": r.error_message,
                     "usage": r.usage, "model": r.model, "updated_at": timestamp(r.updated_at)}
 
@@ -162,6 +167,8 @@ class ChatRepository:
             await self._expire(s, c, now)
             if c.active_run_id:
                 raise AppError("CONVERSATION_BUSY", "当前会话正在生成回答。", 409, {"run_id": c.active_run_id})
+            if self.settings.three_level_memory_enabled:
+                c.memory_policy='three_level_v1'
             rid, uid, aid = str(uuid4()), str(uuid4()), str(uuid4())
             r = ChatRun(id=rid, conversation_id=cid, user_id=user, client_request_id=key, payload_hash=digest,
                         payload_hash_version=2,
@@ -179,6 +186,9 @@ class ChatRepository:
             c.updated_at = c.last_message_at = now
             if c.title == "新对话":
                 c.title = text[:40]
+            if getattr(self,'memory_repo',None) and self.settings.three_level_memory_enabled:
+                await self.memory_repo.user_state(s,user,True)
+                await self.memory_repo.enqueue_if_due(s,user,cid,rid)
             return {"run_id": rid, "conversation_id": cid, "user_message_id": uid, "assistant_message_id": aid, "answer_mode":answer_mode}
 
     async def _live(self, s, user, cid, rid):
@@ -260,6 +270,8 @@ class ChatRepository:
             c.active_run_id, c.updated_at = None, now
             if status == "completed":
                 c.context_version += 1
+                if getattr(self,'memory_repo',None):
+                    await self.memory_repo.enqueue_if_due(s,user,cid,rid)
 
     async def _retain_runtime_previews(self,session,run,metadata,now):
         if not metadata or metadata.get('schema_version')!=4: return metadata
@@ -283,6 +295,12 @@ class ChatRepository:
     async def state(self, user, cid):
         async with self.db.session() as s:
             c = await self.owned(s, user, cid)
+            if c.memory_policy=='three_level_v1':
+                from app.models.memory import MemoryUserState
+                state=await s.get(MemoryUserState,user)
+                return dict(context_version=c.context_version,summary_text='',summary_through_seq=c.working_archived_through_seq,
+                    memory_policy=c.memory_policy,working_archived_through_seq=c.working_archived_through_seq,
+                    user_memory_revision=state.revision if state else 0)
             return {"context_version": c.context_version, "summary_text": c.summary_text or "",
                     "summary_through_seq": c.summary_through_seq}
 

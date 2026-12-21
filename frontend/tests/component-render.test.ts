@@ -8,6 +8,7 @@ import {parse,compileScript} from '@vue/compiler-sfc'
 import ts from 'typescript'
 import {taskPresentation} from '../src/services/multi.ts'
 import {plannerKnowledge,goalText} from '../src/services/plannerLoop.ts'
+import {MemoryPanelState,preferenceNames} from '../src/services/memory.ts'
 
 test('actual multi-agent component renders safe errors, grouped tools, sources and saved previews',async()=>{
   const source=await readFile(new URL('../src/components/MultiAgentStatus.vue',import.meta.url),'utf8')
@@ -56,4 +57,67 @@ test('actual planner-loop component renders batches, steps, failures, clarificat
   assert.match(html,/第 2 批处理/);assert.match(html,/步骤 1/);assert.match(html,/回答失败/);assert.match(html,/业务预览/)
   assert.match(html,/请补充日期/);assert.match(html,/预览待确认/);assert.match(html,/&lt;script&gt;/)
   assert.doesNotMatch(html,/<script>alert/)
+})
+
+test('actual memory panel renders its open empty state without extraction confirmation',async()=>{
+  const source=await readFile(new URL('../src/components/MemoryPanel.vue',import.meta.url),'utf8')
+  const {descriptor}=parse(source)
+  const compiled=compileScript(descriptor,{id:'memory-test',inlineTemplate:true})
+  const js=ts.transpileModule(compiled.content,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText
+  const localRequire=createRequire(import.meta.url)
+  let setup:any
+  const load=(name:string)=>{
+    if(name==='../services/api')return {request:async()=>{throw new Error('记忆服务暂时不可用')}}
+    if(name==='../services/memory')return {MemoryPanelState,preferenceNames}
+    if(name==='vue')return {...localRequire(name),ref:()=>({value:true})}
+    return localRequire(name)
+  }
+  const result={exports:{}} as any
+  new Function('require','module','exports',js)(load,result,result.exports)
+  const component=result.exports.default,original=component.setup
+  component.setup=(props:any,ctx:any)=>{const render=original(props,ctx);setup=render;return render}
+  const html=await renderToString(createSSRApp(component,{refreshKey:0}))
+  assert.match(html,/我的长期记忆/);assert.match(html,/偏好可能为空/);assert.match(html,/刷新/)
+  assert.doesNotMatch(html,/确认学习|确认提取/)
+  assert.equal(typeof setup,'function')
+})
+
+test('actual memory activity renders original source and history query states',async()=>{
+  const source=await readFile(new URL('../src/components/MemoryActivity.vue',import.meta.url),'utf8')
+  const {descriptor}=parse(source)
+  const compiled=compileScript(descriptor,{id:'source-read-test',inlineTemplate:true})
+  const js=ts.transpileModule(compiled.content,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText
+  const result={exports:{}} as any
+  new Function('require','module','exports',js)(createRequire(import.meta.url),result,result.exports)
+  const html=await renderToString(createSSRApp(result.exports.default,{activities:[{activity_id:'s',operation:'read_source',
+    consumer_id:'general_agent',status:'succeeded',result_count:5,elapsed_ms:2,error_code:null},
+    {activity_id:'h',operation:'query_history',consumer_id:'planner',status:'succeeded',result_count:20,elapsed_ms:2,error_code:null},
+    {activity_id:'r',operation:'retrieve',consumer_id:'planner',status:'succeeded',result_count:10,elapsed_ms:2,error_code:null},
+    {activity_id:'p',operation:'profile',consumer_id:'maintenance',status:'empty',result_count:0,elapsed_ms:2,error_code:null}]}))
+  assert.match(html,/查看历史原文/);assert.match(html,/已完成/);assert.match(html,/5 条/)
+  assert.match(html,/查询对话记录/);assert.match(html,/20 条/)
+  assert.match(html,/检索记忆/);assert.match(html,/10 条/)
+  assert.match(html,/整理用户画像/)
+})
+test('actual memory panel displays and edits a preference outside built-in categories',async()=>{
+  const source=await readFile(new URL('../src/components/MemoryPanel.vue',import.meta.url),'utf8')
+  const {descriptor}=parse(source)
+  const compiled=compileScript(descriptor,{id:'custom-profile',inlineTemplate:true})
+  const js=ts.transpileModule(compiled.content,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText
+  const localRequire=createRequire(import.meta.url)
+  const row={id:'custom',kind:'preference',preference_key:'learning_style',value:'先给示例',text:'learning_style: 先给示例',
+    record_version:1,basis:'explicit',source_conversation_id:null} as any
+  class State extends MemoryPanelState {
+    constructor(api:any){super(api);this.items=[row];this.selected=row;this.value=row.value;this.total=1}
+  }
+  const load=(name:string)=>{
+    if(name==='../services/api')return {request:async()=>{throw new Error('offline')}}
+    if(name==='../services/memory')return {MemoryPanelState:State,preferenceNames}
+    if(name==='vue')return {...localRequire(name),ref:()=>({value:true})}
+    return localRequire(name)
+  }
+  const result={exports:{}} as any
+  new Function('require','module','exports',js)(load,result,result.exports)
+  const html=await renderToString(createSSRApp(result.exports.default,{refreshKey:0}))
+  assert.match(html,/learning_style：先给示例/);assert.match(html,/保存修改/);assert.match(html,/删除这条记忆/)
 })

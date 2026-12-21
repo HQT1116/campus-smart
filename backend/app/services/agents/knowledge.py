@@ -15,6 +15,9 @@ class KnowledgeAgent:
         if self.rag is None:
             raise AppError('RAG_NOT_CONFIGURED', '校园资料服务尚未配置。', 503)
         self.memory.validate_input(context.message, 'knowledge')
+        # Recall is initiated by this role even when public RAG later finds no evidence.
+        if hasattr(self.memory,'recall'):
+            await self.memory.recall(context,self.agent_id,task_context.prepared if task_context else None)
         options = {'prepared':task_context.prepared,'task':task_context.task} if task_context else {}
         query = task_context.task.request_excerpt if task_context else context.message
         if self.settings.rag_rewrite_enabled:
@@ -27,6 +30,8 @@ class KnowledgeAgent:
             retrieval = retrieval.model_dump()
         messages, sources = await self.memory.build_knowledge(context.user_id, context.conversation_id,
             context.message, context.run_id, retrieval['items'], **options)
+        if messages and hasattr(self.memory,'refresh_recall_messages'):
+            messages=await self.memory.refresh_recall_messages(context,self.agent_id,messages)
         yield RetrievalEvent(status='matched' if sources else 'no_evidence',
             knowledge_base_revision=retrieval['revision'], sources=sources,
             degraded_steps=retrieval.get('degraded_steps', []), needs_clarification=retrieval.get('needs_clarification', False))

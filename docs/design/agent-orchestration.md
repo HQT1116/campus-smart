@@ -1,6 +1,8 @@
 # Agent 编排设计
 
-2026-12-17 M2a已实现、默认关闭：Planner分批规划/复评/合并与有界重规划、子Agent统一结构化ReAct、可信结果/证据和跨批绑定；新增metadata v4、批次/步骤SSE与0006审计。旧显式/单目标与M1继续兼容。实际模块、接口投影、验证与限制见 [设计](planner-react-orchestration.md) 和 [实施记录](../implementation-planner-react.md)。代码默认关闭不等于本机未启用：本机数据库现为0006，用户当前配置已开启M2a并反馈简单试用可用；默认值、磁盘配置与验收范围见 [交接](../HANDOFF.md)。下一模块为三级记忆，见 [开发准备](three-level-memory.md)；跨会话记忆尚未实现。
+2026-12-21用户选定下一模块为MCP工具，当前尚无MCP协议适配。后续从 [准备计划](../superpowers/plans/2026-12-21-mcp-tools-next-session.md) 先设计，复用本文执行器/白名单/审计/预算和业务独立确认；下方“MCP后置”属于原阶段边界。现有记忆保持当前实现，见 [交接](../HANDOFF.md)。
+
+2026-12-17 M2a已实现、默认关闭：Planner分批规划/复评/合并与有界重规划、子Agent统一结构化ReAct、可信结果/证据和跨批绑定；新增metadata v4、批次/步骤SSE与0006审计。旧显式/单目标与M1继续兼容。实际模块、接口投影、验证与限制见 [设计](planner-react-orchestration.md) 和 [实施记录](../implementation-planner-react.md)。三级记忆已实现，本机数据库已迁移至0007；设计与运行状态见 [三级记忆设计](three-level-memory.md)、[实施记录](../implementation-three-level-memory.md) 和 [交接](../HANDOFF.md)。
 
 2026-12-16 多 Agent M1 已实现，默认关闭：核心 Planner 分配独立任务、服务端有界并行、共享工具额度、task_id 审计、部分失败和确定性汇总。见 [多 Agent 技术设计](multi-agent-orchestration.md)、[实施计划](../superpowers/plans/2026-12-16-multi-agent-orchestration.md) 和 [实施记录](../implementation-multi-agent.md)。本文继续描述共用受控工具循环；Planner 不注册为工具执行者，保留专业白名单、权限、审计和次数/超时约束。
 
@@ -25,7 +27,9 @@
 - 默认最多 3 次决策（含最后一次决定回答）、总计 4 次工具调用，按模型返回顺序串行执行。批次超过剩余预算时整个批次不执行；达到最后一步仍提出调用时停止并返回 AGENT_STEP_LIMIT。模型响应包含重复调用 ID、非法 JSON、未知结构或截断时返回 MODEL_TOOL_RESPONSE_INVALID。无自动重试。
 - 单工具默认 5 秒，Agent 从决策到最终流式回答共 30 秒，仍受聊天总超时和 run 租约约束；超时分别为 TOOL_TIMEOUT、AGENT_TIMEOUT。取消立即传播，不能继续下一个调用。
 - 每个调用使用服务端 user/conversation/run 上下文，执行前检查会话归属、运行活动状态和租约。私人列表使用当前用户过滤，输出无其他用户数据；Schema 禁止 user_id 等额外字段。未注册工具、confirm_reservation/confirm_bill 等结果写入工具一律 TOOL_NOT_ALLOWED；白名单 preview_* 可以保存 SQL 草稿/预览，但不能创建预约/账单结果。
-- 参数严格校验（空参数对象、场馆编号、ISO 日期）；结果也经 Pydantic 校验，有界序列化。每轮计入完整消息、函数 Schema、调用参数和结果的保守 UTF-8 预算，超限返回 AGENT_CONTEXT_LIMIT，结果过大返回 TOOL_RESULT_LIMIT，不静默截掉证据。
+- 参数严格校验（空参数对象、场馆编号、ISO 日期）；结果也经 Pydantic 校验，有界序列化。每轮计入完整消息、函数 Schema、调用参数和结果的保守 UTF-8 预算，结果过大返回 TOOL_RESULT_LIMIT，不静默截掉证据。
+- 2026-12-20 上下文预算修正：工作记忆的纯文本估算不代表工具请求已经满足预算。显式 tools、单目标专业 Agent 与 M1 在每次决策、追加调用参数和最终回答前，按实际完整 JSON 再组装；超限时先从最旧工作历史裁剪，再移除可选召回背景，以便最终回答保留刚回查的历史原文。新记忆按单条、旧记忆按完整问答对处理。工具决策仍不接收私人召回背景；初始系统规则、本轮问题、任务边界、本轮所有调用及对应结果、最终回答安全指令必须完整保留，必需部分仍超限才返回 AGENT_CONTEXT_LIMIT。只裁剪本次请求副本，不改变 SQL 原文、冻结快照、Redis 工作区或压缩游标，不替代达到15条后压缩最早5条的规则。来源回查的内部动作、权限和配额见 [三级记忆设计](three-level-memory.md#64-情景来源原文回查2026-12-18-增量)。
+- 主动召回的私人背景不进入工具决策请求，也不占该次决策预算；最终回答先重新校验召回权限/版本，再计入完整预算。放不下的召回块整体省略，不截断 JSON 或工具证据。已执行预览不因容量错误重新执行。
 - 模型和业务适配器均可替换；查询放在 BusinessQueryService，HTTP 与 Agent 共用。阶段 5 使用 BusinessWorkflowService/BusinessRepository 管理预览和确认事务，旧内存确认正文已禁用。
 
 ## 审计与恢复

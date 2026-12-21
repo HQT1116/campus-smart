@@ -26,6 +26,15 @@ class ContextCache(BaseModel):
     messages: list[CachedMessage]
 
 
+class WorkingContextCache(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    schema_version: Literal[2]=2
+    memory_policy: Literal['three_level_v1']='three_level_v1'
+    context_version: int = Field(ge=0)
+    working_archived_through_seq: int = Field(ge=0)
+    messages: list[CachedMessage]
+
+
 CAS_SCRIPT = """
 local old = redis.call('GET', KEYS[1])
 if old then
@@ -92,3 +101,29 @@ class RedisMemoryStore:
     async def close(self):
         if self.client:
             await self.client.aclose()
+
+    def working_key(self,user,cid):
+        return f'campus:{self.settings.app_env}:chat:v2:{user}:{cid}:context'
+
+    async def get_working(self,user,cid,version,cursor):
+        if self.client is None: return None
+        try:
+            key=self.working_key(user,cid)
+            raw=await self.client.get(key)
+            if raw is None: return None
+            value=WorkingContextCache.model_validate_json(raw)
+            if value.context_version!=version or value.working_archived_through_seq!=cursor or len(value.messages)>self.settings.memory_max_messages: return None
+            rows=value.messages
+            if any(m.seq<=cursor for m in rows) or any(a.seq>=b.seq for a,b in zip(rows,rows[1:])): return None
+            if not await self.client.eval(TOUCH_SCRIPT,1,key,raw,self.settings.memory_ttl_seconds): return None
+            return value.model_dump()['messages']
+        except Exception: return None
+
+    async def put_working(self,user,cid,state,rows):
+        if self.client is None: return
+        try:
+            value=WorkingContextCache(context_version=state['context_version'],
+                working_archived_through_seq=state['working_archived_through_seq'],messages=rows)
+            await self.client.eval(CAS_SCRIPT,1,self.working_key(user,cid),value.model_dump_json(),value.context_version,self.settings.memory_ttl_seconds)
+        except Exception:
+            log.info('memory_working_cache_write_failed')

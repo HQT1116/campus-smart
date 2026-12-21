@@ -56,7 +56,10 @@ async def test_private_query_uses_server_owner_and_persists_safe_audit(tools):
     rows = (await audit.list_for_runs('alice', context.conversation_id, [context.run_id]))[context.run_id]
     assert rows[0]['status'] == 'succeeded' and rows[0]['tool_name'] == 'list_bills'
     assert [e[0] for e in events] == ['tool_start', 'tool_result']
-    assert 'private-secret' not in json.dumps(events) and 'b-a' not in json.dumps(events)
+    for _, payload in events:
+        assert set(payload) <= {'tool_call_id', 'tool_name', 'status', 'elapsed_ms', 'error_code', 'message', 'task_id'}
+        visible = {key: value for key, value in payload.items() if key != 'tool_call_id'}
+        assert 'private-secret' not in json.dumps(visible) and 'b-a' not in json.dumps(visible)
 
 
 @pytest.mark.parametrize('name,args,code', [

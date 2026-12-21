@@ -1,6 +1,8 @@
 # Planner 闭环、结构化通信与子 Agent ReAct 设计
 
-下一模块为 [三级记忆](three-level-memory.md)，尚未实现。本文“不引入跨会话记忆”属于M2a交付边界，后续接入另行细化。验收场景表是目标，实际已测/未测以 [实施记录](../implementation-planner-react.md) 和 [交接](../HANDOFF.md) 为准。
+2026-12-21检索入口已统一：Planner的RecallController使用retrieve，专业ReAct使用memory_retrieve，服务端映射retrieve_memory，支持语义/关键词/时间/混合/顺序浏览，模型生成参数并主动分页。MemoryRetrievalResult独立私人传递，不进入可信证据/绑定/DomainOutput；SSE仅retrieve安全活动，公开步骤显示tool/retrieve_memory。每次原子扣一次父动作及专业步骤，每消费者4次/父run8次，最后一步仍只能finish；模型Schema按剩余能力展示，新入口耗尽不会重新展示旧搜索。全量汇总核对同retrieval_id的连续完整页面，候选耗尽不等于全库覆盖。旧search/query_history动作仅兼容解析，完整契约见 [统一检索设计](unified-memory-retrieval.md)。
+
+后续增量 [三级记忆](three-level-memory.md) 已实现，2026-12-20已加入情景来源原文回查：Planner使用自己的RecallController，专业Agent通过memory_search/memory_read_source主动取得独立私人observations。它们不进入可信输出/证据/跨批绑定；内部动作在公开步骤映射为tool/search_memory或tool/read_memory_source，无私人正文。本文“不引入跨会话记忆”仅描述最初M2a交付边界；后续契约以三级记忆设计为准。验收场景表是目标，实际已测/未测以 [实施记录](../implementation-planner-react.md)、[记忆实施记录](../implementation-three-level-memory.md) 和 [交接](../HANDOFF.md) 为准。
 
 更新日期：2026-12-17。状态：**M2a代码已实现，默认关闭，离线自动化见实施记录**。用户在文档完成后授权编码；保留全部既有未提交改动。代码阶段未修改运行环境；后续按用户授权完成本机开发库备份与0006迁移，迁移当时未改配置/重启/调用模型；用户后续已开启M2a并反馈简单试用可用，本轮文档核查未改运行环境。见 [实施记录](../implementation-planner-react.md)、[实施计划](../superpowers/plans/2026-12-17-planner-react-orchestration.md)，M1作为开关关闭时的兼容策略保留。
 
@@ -143,7 +145,11 @@ input_bindings 只允许两种判别联合：
 | --- | --- | --- |
 | tool | name、arguments | venue/billing的静态白名单 |
 | retrieve | query（1–1000字符） | knowledge，仅封装现有RAG服务 |
+| memory_retrieve | arguments=MemoryRetrievalArgs | 四类Agent，主动查询私人记忆/原文，见统一检索设计 |
+| memory_read_source | arguments=MemorySourceArgs | 四类Agent，只读取本消费者已命中情景来源 |
 | finish | proposed_outcome、answer、selected_output_ids、claim_evidence、unresolved_items | 四类Agent |
+
+旧memory_search/memory_query_history保留运行时ActionAdapter解析与分派兼容，不在新供应商Schema展示。私人结果走独立memory_observations，不属于下节可信ActionObservation；新检索和来源读取的配额由服务端检查，ReAct按能力/步骤展示动作，Recall另按消费者剩余额度展示。
 
 一次动作只执行一个工具或一次检索，不允许模型一次返回任意并发列表、嵌套计划或自由代码。general_agent可直接finish；没有外部动作仍是统一执行协议的合法路径，不强制增加无用检索。knowledge_agent可检索、读取观测、改写查询再检索，证据足够才finish。
 

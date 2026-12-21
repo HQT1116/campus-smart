@@ -1,5 +1,9 @@
 # 三级记忆开发计划
 
+**2026-12-21收尾状态：本计划对应的初始实现及后续统一检索范围已完成，用户决定保持当前能力，下一会话做MCP工具。** 当前入口以 [统一检索设计](../../design/unified-memory-retrieval.md) 和 [已完成计划](2026-12-21-unified-memory-retrieval.md) 为准，源码head及上次核实本机库均0007。下方search_memory/2次配额、0006运行库、测试数量和原始任务清单属于2026-12-17历史阶段，不代表当前待办或运行快照。最新核查/限制见 [收尾核查](../../audit-memory-handoff-2026-12-21.md)，MCP准备见 [下一会话计划](2026-12-21-mcp-tools-next-session.md)。
+
+2026-12-18后续核查：本机已3批成功提交、3条情景实际入私人Chroma；长历史检索决策容量、错误分类、正文核验及当前输入保护已按修订方案补回归修复。后端603 passed、前端46 passed、构建通过；本机真实模型主动召回和质量校准仍未验收，见 [专项核查](../../audit-three-level-memory-2026-12-18.md)。下方2026-12-17执行映射中的迁移/启用动作边界仅描述编码阶段。
+
 > **For agentic workers:** 使用 superpowers:executing-plans 按任务顺序在当前会话执行。用户未授权子代理，不使用 subagent-driven-development；本计划不授权提交、推送、调用付费模型或升级当前开发库。
 
 **Goal:** 实现 15 条触发、最早 5 条情景归档、模型自动偏好，以及 Planner/四专业 Agent 主动检索长期记忆。
@@ -24,7 +28,7 @@
 
 ## 执行准备与任务依赖
 
-当前为文档阶段，以下框全部未执行，不沿用历史 540/42 成绩宣称本模块通过。源码迁移 head 为 0006_agent_steps，本轮未重新连接数据库核查 current。
+2026-12-17历史执行记录：计划已执行，映射见末尾；正文逐项条目保留原始意图，不把组合场景全部标成通过。当时编码前源码/开发库均0006，编码后源码head0007、开发库尚为0006；当阶段未改.env/升级现有库/调用付费模型/重启/提交，新API曾经Context7核对。后续2026-12-18已授权迁移本机库到0007，当前收尾以开头及HANDOFF为准。
 
 任务依赖：1→2→3→4→5→6→7→8→9。依赖按顺序执行，不并行写同一服务；每任务先跑 RED，再实现并跑 GREEN。任务 3 可验证只归档情景且偏好列表为空的完整流程；任务 4 才增加自动偏好策略。最终功能以任务 9 验收为准。
 
@@ -168,6 +172,7 @@ def test_manual_edit_wins_over_new_inference():
 ~~~
 
 - [ ] 测试 inferred 合格自动生效且不产生确认问题；来源仅 assistant、错误消息 ID、confidence<0.80、非法 key 不接纳；多 key 不互相覆盖，同级按来源时间，不按处理时间。
+- [ ] 用户补充：无偏好时空列表；已有相同key/规范化值不重复写入、不新增版本/向量；模型提取可比较现有偏好，最终提交再次去重应对并发。
 - [ ] 实现白名单/来源/置信度/排序；删除前来源不能越过 forget_before；并发 manual 编辑使自动候选最终失败时只清理 staged，不覆盖用户版。
 - [ ] 测试偏好索引成功后才激活，旧版 superseded；旧向量残留 SQL 过滤；180/365 天过期以可注入时钟验证；完整摘要仍保留待确认/失败限定。
 - [ ] 运行偏好和压缩仓储用例，确认一次压缩仍只有一个模型提取请求，未增加单独偏好请求。
@@ -265,4 +270,22 @@ npm run build
 
 代码完成标准：所有新行为有失败测试历史、正常/参数/权限/外部失败覆盖，后端全量/前端测试/构建通过；独立真实依赖和真实模型未运行项单列，不能用“全通过”掩盖跳过。管理 API、活动安全、业务确认边界都属于本模块交付。
 
-**本轮状态：方案和计划已写，以上开发任务尚未执行。** 本轮只检查文档引用、内容一致性与差异，不运行应用回归或迁移，不提交 Git。后续用户要求开始编码时，依次执行本计划，不重新询问已确定的 15/5、偏好自动总结和主动检索规则。
+**本轮状态：Task 1–9代码和文档均已执行，自动化及独立真实依赖验证已完成。** 最新命令、结果和未验收项见 [实施记录](../../implementation-three-level-memory.md)。原始细项中未单独验证的组合场景继续作为覆盖目标，不以全部打勾代替证据。
+
+## 执行映射（2026-12-17）
+
+| 任务 | 实际产物与验证 | 状态 |
+| --- | --- | --- |
+| 1 类型/策略/配置 | schemas/memory.py、memory_policy.py、Settings/.env.example；test_memory_policy.py，允许空偏好、身份额外字段拒绝 | 已实现 |
+| 2 SQL/迁移 | models/repositories/memory.py、0007、chat事务入队；test_memory_repository.py与真实MySQL正常/部分DDL重入两组 | 已实现；0001–0006未改 |
+| 3 压缩/索引/工作边界 | memory_compaction、extraction/private适配器、Redis v2；test_memory_compaction.py/private_memory.py/working_memory_v2.py；含积压与预算预留 | 已实现 |
+| 4 自动偏好 | memory_preferences、提取时比较现有画像、最终锁内再次去重；同偏好仅1版本/1次向量化，手动更正与删除/过期回归 | 已实现 |
+| 5 检索/权限/预算 | memory_search与reserve_memory，SQL回源/版本/profile/revision过滤；test_memory_search.py、private_memory.py；新集合未创建返回empty | 已实现 |
+| 6 主动选择/全入口 | RecallController位于memory_search.py；显式/单目标/M1/Planner接入，ReAct typed memory_search；test_memory_actions.py/adapters.py与ASGI跨会话测试 | 已实现；全角色真实供应商组合未验收 |
+| 7 管理/维护 | memory_management、api/memories.py、cli/memory.py；test_memory_management.py/maintenance.py与ASGI管理400/404/409/503 | 已实现 |
+| 8 活动/UI | memory_status、memory_activity安全投影；MemoryPanel/MemoryActivity、memory.ts与store恢复；前端状态/实际组件编译渲染回归 | 已实现；浏览器点击端到端未运行 |
+| 9 验收/交接 | ASGI SSE+隔离Alembic、真实SDK HTTP替身、独立MySQL/Redis/Chroma；最终全量/前端/构建、实施记录/交接/部署/索引同步 | 已执行，实测结果与限制见实施记录 |
+
+实际接口整理：CompactionClaim放在repositories/memory.py；RecallController.recall与MemorySearchService同文件；管理路由为api/memories.py；extract多传existing_preferences。偏好候选的同级冲突按来源时间、相同时间保留当前active，不另作seq/ID排序。snapshot采用已用的dataclass/dict边界，不引入没有调用者的新类型。测试按行为合并到上述文件，未照原稿额外创建contracts/migration/preferences/recall/agents/activity空文件；原稿的伪代码不是最终API。
+
+未执行项：付费真实模型语义质量/门槛校准、本轮浏览器端到端、全部阶段强杀重启/全角色并发组合、新Docker镜像交付；结构化调用/Embedding完整成本统计后置。原始清单中这些细项保留为待覆盖目标。现有开发库迁移和实际开关启用不属于本轮已执行动作。

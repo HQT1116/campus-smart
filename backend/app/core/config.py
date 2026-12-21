@@ -30,6 +30,40 @@ class Settings(BaseSettings):
     memory_summary_trigger_messages: int = Field(default=12, ge=2)
     memory_summary_max_tokens: int = Field(default=512, ge=1)
     memory_summary_timeout_seconds: float = Field(default=5, gt=0)
+    three_level_memory_enabled: bool = False
+    memory_compaction_trigger_messages: int = Field(default=15,ge=15,le=15)
+    memory_compaction_batch_messages: int = Field(default=5,ge=5,le=5)
+    memory_compaction_timeout_seconds: float = Field(default=12,gt=0,allow_inf_nan=False)
+    memory_compaction_llm_timeout_seconds: float = Field(default=8,gt=0,allow_inf_nan=False)
+    memory_compaction_input_max_tokens: int = Field(default=24000,ge=512)
+    memory_compaction_output_max_tokens: int = Field(default=1536,ge=128)
+    memory_episode_max_tokens: int = Field(default=512,ge=64)
+    memory_max_preference_candidates: int = Field(default=3,ge=0,le=3)
+    memory_search_timeout_seconds: float = Field(default=5,gt=0,allow_inf_nan=False)
+    memory_search_max_calls_per_run: int = Field(default=8,ge=1,le=8)
+    memory_search_per_consumer: int = Field(default=2,ge=1,le=2)
+    memory_source_per_consumer: int = Field(default=2,ge=1,le=2)
+    memory_source_max_calls_per_run: int = Field(default=4,ge=1,le=4)
+    memory_source_max_tokens: int = Field(default=2400,ge=1024,le=4000)
+    memory_source_timeout_seconds: float = Field(default=3,gt=0,le=5,allow_inf_nan=False)
+    memory_history_per_consumer: int = Field(default=4,ge=1,le=4)
+    memory_history_max_calls_per_run: int = Field(default=8,ge=1,le=8)
+    memory_history_max_tokens: int = Field(default=8000,ge=1024,le=16000)
+    memory_history_timeout_seconds: float = Field(default=3,gt=0,le=5,allow_inf_nan=False)
+    memory_retrieval_per_consumer: int = Field(default=4,ge=1,le=4)
+    memory_retrieval_max_calls_per_run: int = Field(default=8,ge=1,le=8)
+    memory_retrieval_max_tokens: int = Field(default=8000,ge=1024,le=16000)
+    memory_retrieval_timeout_seconds: float = Field(default=5,gt=0,le=10,allow_inf_nan=False)
+    memory_recall_decision_timeout_seconds: float = Field(default=3,gt=0,allow_inf_nan=False)
+    memory_recall_max_output_tokens: int = Field(default=768,ge=64)
+    memory_search_top_k: int = Field(default=3,ge=1,le=3)
+    memory_search_candidates: int = Field(default=12,ge=3,le=12)
+    memory_search_max_tokens: int = Field(default=1200,ge=64)
+    memory_max_cosine_distance: float = Field(default=.50,ge=0,le=2,allow_inf_nan=False)
+    memory_preference_min_confidence: float = Field(default=.80,ge=0,le=1,allow_inf_nan=False)
+    memory_episode_retention_days: int = Field(default=180,ge=1)
+    memory_preference_retention_days: int = Field(default=365,ge=1)
+    memory_chroma_persist_dir: Path = ROOT / '.data/memory/chroma'
     chat_total_timeout_seconds: float = Field(default=120, gt=0)
     run_lease_seconds: int = Field(default=150, ge=1)
     llm_connect_timeout_seconds: float = Field(default=5, gt=0)
@@ -123,6 +157,17 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_limits(self):
+        if self.three_level_memory_enabled:
+            if not self.embedding_configured or not self.model_configured:
+                raise ValueError('Three-level memory requires LLM and Embedding configuration')
+            if self.memory_chroma_persist_dir.resolve() == self.chroma_persist_dir.resolve():
+                raise ValueError('Private memory must use a separate index directory')
+            if self.memory_compaction_llm_timeout_seconds >= self.memory_compaction_timeout_seconds:
+                raise ValueError('Memory extraction must leave time for indexing')
+            if self.memory_compaction_output_max_tokens+self.chat_token_reserve>=self.llm_context_window:
+                raise ValueError('Memory extraction output exceeds context capacity')
+            if self.memory_compaction_timeout_seconds+self.memory_recall_decision_timeout_seconds+self.memory_search_timeout_seconds>=self.chat_total_timeout_seconds:
+                raise ValueError('Memory phases leave no time for answering')
         if self.planner_loop_enabled:
             if not self.intent_enabled or not self.multi_agent_enabled:
                 raise ValueError('PLANNER_LOOP_ENABLED requires INTENT_ENABLED and MULTI_AGENT_ENABLED')

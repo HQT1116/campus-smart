@@ -17,10 +17,11 @@ from app.services.agent_results import BindingRegistry, OutputFactory, EvidenceR
 
 
 class ReActRuntime:
-    def __init__(self, model, tools, rag, audit, repo, settings, evidence=None):
+    def __init__(self, model, tools, rag, audit, repo, settings, evidence=None, memory_search=None):
         self.model,self.tools,self.rag,self.audit,self.repo,self.settings=model,tools,rag,audit,repo,settings
         self.evidence=evidence if evidence is not None else EvidenceRegistry()
         self.bindings=BindingRegistry()
+        self.memory_search=memory_search
 
     async def run_task(self, assignment, context, emit):
         started=monotonic()
@@ -29,6 +30,7 @@ class ReActRuntime:
         previews=[]
         step_limit=self.settings.react_max_steps
         retrievals=0
+        memory_results=[]
         allowed=PURPOSES[assignment.purpose][1]
         if assignment.purpose.startswith('prepare_'):
             schema=ReservationFields if assignment.purpose=='prepare_reservation' else BillFields
@@ -41,16 +43,20 @@ class ReActRuntime:
             raise AppError('AGENT_NOT_CONFIGURED','校园服务查询尚未启用。',503)
         for step_no in range(1,step_limit+1):
             context.budget.ensure_time()
+            if self.memory_search:
+                memory_results=await self.memory_search.revalidate(context.context,memory_results,context.prepared)
             request=AgentActionRequest(assignment=assignment,message=context.context.message,
                 summary=context.prepared.summary_text,history=[{'role':r[0],'content':r[1]} for r in context.prepared.rows],
-                observations=observations,allowed_tools=sorted(allowed),step_no=step_no,step_limit=step_limit)
+                observations=observations,allowed_tools=sorted(allowed),step_no=step_no,step_limit=step_limit,
+                memory_observations=memory_results,memory_search_enabled=bool(self.memory_search and self.settings.three_level_memory_enabled),
+                current_time=context.prepared.prepared_at)
             try: action=ActionAdapter.validate_python(await self.model.propose_action(request))
             except (ValueError,ValidationError,TypeError): fail('AGENT_ACTION_INVALID')
             if action.kind!='finish' and step_no==step_limit:
                 raise AppError('AGENT_STEP_LIMIT','本事项已达到最大执行步数。',503)
-            name=action.name if action.kind=='tool' else 'knowledge_search' if action.kind=='retrieve' else 'finish'
+            name=action.name if action.kind=='tool' else 'knowledge_search' if action.kind=='retrieve' else 'search_memory' if action.kind=='memory_search' else 'read_memory_source' if action.kind=='memory_read_source' else 'query_chat_history' if action.kind=='memory_query_history' else 'retrieve_memory' if action.kind=='memory_retrieve' else 'finish'
             identity,snapshot=await self.audit.start(context.context,assignment.task_id,step_no,
-                dict(kind=action.kind,name=name,fields=sorted(action.arguments) if action.kind=='tool' else []))
+                dict(kind='tool' if action.kind in ('memory_search','memory_read_source','memory_query_history','memory_retrieve') else action.kind,name=name,fields=sorted(action.arguments) if action.kind=='tool' else []))
             await emit('agent_step_start',dict(task_id=assignment.task_id,round_no=assignment.round_no,step=snapshot))
             step_started=monotonic()
             status,code='succeeded',None
@@ -58,6 +64,18 @@ class ReActRuntime:
             try:
                 if action.kind=='finish':
                     report=await self._finish(assignment,context,action,outputs,previews,started)
+                elif action.kind=='memory_search':
+                    if self.memory_search is None: raise AppError('MEMORY_DISABLED','私人记忆尚未启用。',503)
+                    memory_results.append(await self.memory_search.search(context.context,assignment.task_id,action.arguments,context.prepared))
+                elif action.kind=='memory_read_source':
+                    if self.memory_search is None: raise AppError('MEMORY_DISABLED','私人记忆尚未启用。',503)
+                    memory_results.append(await self.memory_search.read_source(context.context,assignment.task_id,action.arguments,context.prepared,memory_results))
+                elif action.kind=='memory_query_history':
+                    if self.memory_search is None: raise AppError('MEMORY_DISABLED','私人记忆尚未启用。',503)
+                    memory_results.append(await self.memory_search.query_history(context.context,assignment.task_id,action.arguments,context.prepared))
+                elif action.kind=='memory_retrieve':
+                    if self.memory_search is None: raise AppError('MEMORY_DISABLED','私人记忆尚未启用。',503)
+                    memory_results.append(await self.memory_search.retrieve(context.context,assignment.task_id,action.arguments,context.prepared))
                 elif action.kind=='tool':
                     if action.name not in allowed: raise AppError('TOOL_NOT_ALLOWED','该任务没有对应工具权限。',400)
                     self.bindings.validate_arguments(assignment,action.name,action.arguments)
@@ -141,7 +159,7 @@ class ReActRuntime:
                     raise
                 await emit('agent_step_result',dict(task_id=assignment.task_id,round_no=assignment.round_no,step=snapshot))
             if action.kind=='finish': return report
-            observations.append(observation)
+            if observation is not None: observations.append(observation)
         raise AppError('AGENT_STEP_LIMIT','本事项已达到最大执行步数。',503)
 
     def _merge_outputs(self, existing, candidates):

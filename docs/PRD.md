@@ -1,6 +1,10 @@
 # 校园智能服务平台 PRD
 
-**下一增量：三级记忆，方案和计划已编写，代码尚未实现。** 用户确定未压缩 completed 消息达到或超过15条，严格取最早5条，经LLM摘要写入私人向量库并最终SQL提交后退出工作记忆，MySQL原始历史保留；偏好由模型自动总结，无需询问。Planner/四专业Agent初始只见未压缩原文，情景和偏好必须主动检索。见 [技术方案](design/three-level-memory.md) 与 [开发计划](superpowers/plans/2026-12-17-three-level-memory.md)。历史不得授予权限、代替实时查询或明确确认；私人记忆与公共RAG隔离。
+2026-12-21用户追加画像规则已纳入本轮实现：同一用户跨会话每累计五次成功情景摘要，独立参考25条原文提取画像。偏好类别开放、允许空结果、相同值不重复写入；仍由模型自动总结，不询问用户。见 [画像设计](design/profile-memory-cadence.md)。源码head为0008_profile_memory，现有库本轮未迁移；MCP仍为后续模块。
+
+2026-12-21阶段收尾：用户决定记忆保持当前实现，下一会话推进MCP工具；MCP范围/方案/代码尚未开始。当前内部工具不等于MCP服务，传输/身份/首批工具须在后续技术设计中明确；记忆质量和规模优化暂缓，不作为MCP前置任务。见 [交接](HANDOFF.md)、[收尾核查](audit-memory-handoff-2026-12-21.md) 和 [下一会话准备](superpowers/plans/2026-12-21-mcp-tools-next-session.md)。
+
+**三级记忆已实现，默认关闭。** 未压缩completed消息达到或超过15条，严格取最早5条，经LLM摘要、私人向量索引核验和最终SQL提交后退出工作记忆，MySQL原始历史保留。偏好由模型自动总结，无需询问；允许为空，与已有画像一致时不重复写入、创建版本或向量化。Planner/四专业Agent初始只见未压缩原文，情景和偏好必须主动检索。见 [技术方案](design/three-level-memory.md)、[开发计划](superpowers/plans/2026-12-17-three-level-memory.md) 和 [实施记录](implementation-three-level-memory.md)。历史不得授予权限、代替实时查询或明确确认；私人记忆与公共RAG隔离。
 
 2026-12-17 M2a代码已实现：Planner规划/分配→分批并行→批后复评/有界重规划→最终合并，四类子Agent采用统一结构化ReAct协议。默认关闭新策略，业务预览仍由用户独立确认；验证和限制见 [实施记录](implementation-planner-react.md)。
 
@@ -55,9 +59,17 @@
 
 ## API v1
 
-### 三级记忆增量（待实现）
+### 三级记忆增量（已实现，默认关闭）
 
-新增本人长期记忆列表/详情、偏好更正和记忆删除接口；更正/删除带版本与幂等键。自动偏好不询问用户，用户可主动管理。新增memory_status SSE与历史/run快照的memory_activity安全活动字段，不返回检索词或命中正文，不改变metadata v1–v4。模型search_memory是内部只读能力，不新增可伪造身份的聊天搜索API。完整字段、权限/错误与生命周期见 [三级记忆技术方案](design/three-level-memory.md#9-管理-api活动与前端)。
+2026-12-21统一检索已实现：模型主动调用retrieve_memory，选择semantic/keyword/time/hybrid/list，自行生成query/rewritten_query、关键词、带时区时间范围/时间点、角色/本人范围、limit及返回字段。混合检索合并向量与关键词候选、去重/RRF排序；time/keyword/list支持精确分页，过多返回部分字段/结果及明确提示。语义只覆盖已有情景/偏好向量及情景来源展开，不虚称全库原文逐消息向量；候选数不等于全部匹配数。私人检索与15/5工作记忆边界不变，旧工具解析兼容，统一模型入口按 [设计与验收](design/unified-memory-retrieval.md) 实施，实测结果见 [实施记录](implementation-three-level-memory.md#2026-12-21-统一记忆检索工具)。
+
+2026-12-21原始对话条件查询已支持关键词、时间、角色、本人范围与分页；其执行能力纳入统一工具，新模型不再需要分别选择多个搜索入口。原契约见 [原始对话条件查询](design/three-level-memory.md#66-通用原始对话条件查询2026-12-21-范围修正)。
+
+2026-12-21较早首问纠错保留search_memory(mode=conversation_start)兼容路径，精确定位当前会话首个归档批次；新模型不展示此旧入口，顺序查询使用retrieve_memory(list)。语义相关不能证明最早，缺少依据不得冒充首问；无默认长期注入，旧契约见 [会话起点检索](design/three-level-memory.md#65-会话起点检索2026-12-21-首问纠错)。
+
+2026-12-20已实现：Planner和专业Agent可在主动检索到本人情景摘要后，通过内部只读read_memory_source回查该条摘要对应的5条原始消息。首次只提供工作记忆；回查要求同消费者本轮命中、SQL归属/有效状态/来源复核，按条分页与长度/次数/超时限额，超长原文明确标记片段，历史原文不能作业务授权或校园事实证据。新增read_source安全活动供SSE/历史恢复展示，界面显示“查看历史原文”；不新增任意历史读取接口、不修改归档边界，技术契约见 [来源回查](design/three-level-memory.md#64-情景来源原文回查2026-12-18-增量)。
+
+新增本人长期记忆列表/详情、偏好更正和记忆删除接口；更正/删除带版本与幂等键。自动偏好不询问用户，允许为空，相同规范化值不重复更新；用户可主动管理。新增memory_status SSE与历史/run快照的memory_activity安全活动字段，不返回检索词或命中正文，不改变metadata v1–v4。retrieve_memory/read_memory_source及旧兼容搜索均是内部能力，不新增可伪造身份的聊天搜索API，尚无MCP封装。完整字段、权限/错误与生命周期见 [三级记忆技术方案](design/three-level-memory.md#9-管理-api活动与前端)。
 
 ### 多 Agent 增量（M1 已实现，默认关闭）
 
@@ -67,7 +79,7 @@
 
 部分成功使用父 run completed / aggregate_status partial_success，保留成功答复、资料来源和真实预览；失败事项有明确安全提示。所有子任务失败或规划协议无效是错误，不能当作成功。业务结果仍由用户逐项按钮确认，聊天不可批量确认。前端与历史须恢复每个子任务状态、来源、工具和已保存预览。
 
-已新增默认关闭的 MULTI_AGENT_ENABLED、metadata v3、规划/任务 SSE 与审计 task_id，M1迁移为0005_tool_task_id，当前代码head为0006_agent_steps。本机开发库已在备份后升级至0006；用户当前配置已开启M2a并反馈简单试用可用，正式验收范围见交接。旧 metadata v1/v2 保留兼容。自动化已完成；开启新行为须先迁移运行库、部署前后端并设置开关。验证边界见 [实施记录](implementation-multi-agent.md)。
+已新增默认关闭的 MULTI_AGENT_ENABLED、metadata v3、规划/任务 SSE 与审计 task_id，M1迁移为0005_tool_task_id，当前代码head为0007_three_level_memory。本机开发库已在备份后升级至0007（2026-12-18）；用户当前配置已开启M2a并反馈简单试用可用，正式验收范围见交接。旧 metadata v1/v2 保留兼容。自动化已完成；开启新行为须先迁移运行库、部署前后端并设置开关。验证边界见 [实施记录](implementation-multi-agent.md)。
 
 ### Planner闭环与统一ReAct（M2a）
 
@@ -102,6 +114,9 @@
 | GET | `/conversations/{conversation_id}/messages` | 查看消息 |
 | POST | `/chat/stream` | SSE 聊天 |
 | GET | `/chat/runs/{run_id}` | 查询生成状态并恢复已保存回答 |
+| GET | `/memories`、`/memories/{memory_id}` | 本人有效长期记忆列表/详情，零模型调用 |
+| PATCH | `/memories/preferences/{preference_key}` | 带expected_version和UUID Idempotency-Key的手动更正 |
+| DELETE | `/memories/{memory_id}` | 带expected_version和UUID Idempotency-Key的长期记忆删除 |
 | POST | `/intent/route` | 独立意图分类及目标 Agent 决策，不执行 Agent |
 | GET | `/knowledge/chunks/{chunk_id}` | 读取启用公共资料的指定版本片段 |
 | GET | `/venues` | 场馆列表 |
@@ -116,15 +131,15 @@
 | POST | `/bills/preview` | 账单预览 |
 | POST | `/bills/confirm` | 确认创建账单 |
 
-SSE 事件包括 accepted、routing_result/agent_start（auto）、retrieval_result（knowledge 或 auto 资料目标）、`message_delta`、`tool_start`、`tool_result`、`error` 和 `done`，事件名与 JSON `type` 一致。聊天前显式创建会话，每次逻辑发送携带 `client_request_id`；同一会话一次只接受一个运行。断线后查询运行快照和历史，不自动重放生成。接口、状态及记忆规则详见 [聊天与记忆设计](design/chat-and-memory.md)。写接口必须由后端取得用户身份。
+SSE事件包括memory_status（安全记忆状态）、accepted、routing_result/agent_start（auto）、retrieval_result（knowledge 或 auto 资料目标）、`message_delta`、`tool_start`、`tool_result`、`error` 和 `done`，事件名与 JSON `type` 一致。聊天前显式创建会话，每次逻辑发送携带 `client_request_id`；同一会话一次只接受一个运行。断线后查询运行快照和历史，不自动重放生成。接口、状态及记忆规则详见 [聊天与记忆设计](design/chat-and-memory.md)。写接口必须由后端取得用户身份。
 
 M1多目标auto还包括planning_start、plan_result、task_start、task_retrieval_result、task_result和task_error，局部失败后继续接收其他任务结果。M2a新增orchestration_start、批次、ReAct步骤、planner_review和synthesis事件，payload与顺序以 [新设计第11节](design/planner-react-orchestration.md#11-sse前端与兼容发布) 为准，部署兼容v4的前后端后由服务端按开关选择策略。
 
 ## 数据与非功能要求
 
 - MySQL 使用本机已安装的服务，保存会话、消息、聊天运行、会话摘要、知识库文档/版本/片段、业务草稿/预览/结果和审计。当前保存演示 user_id 归属，没有 User 表或正式认证。
-- Redis 复用已有可达实例，通过 REDIS_URL 配置；当前工作区使用已有 Docker Redis。仅缓存近期 completed 消息和摘要，可从 MySQL 重建；限流、异步任务状态尚未实现。整套 Docker Compose 是可选替代方式。
-- Chroma 保存可重建的知识库向量索引及过滤元数据，片段事实正文和发布状态以 MySQL 为准；不保存私人聊天长期记忆。开发阶段使用本地持久化目录。
+- Redis 复用已有可达实例，通过 REDIS_URL 配置；当前工作区使用已有 Docker Redis。新策略仅缓存未压缩completed原文，legacy仍缓存近期消息和摘要，可从MySQL重建；限流、异步任务状态尚未实现。整套 Docker Compose 是可选替代方式。
+- Chroma 保存可重建的知识库向量索引及过滤元数据，片段事实正文和发布状态以 MySQL 为准；私人情景/偏好采用独立目录/集合，SQL记录为权限和生命周期事实源。开发阶段使用本地持久化目录。
 - 私人资源进行 user_id 级权限检查；写操作幂等、可审计。
 - 普通问答目标 P95 小于 8 秒（受模型服务影响），目前未做统计验收；功能小样本耗时不能视为 P95 达标。工具错误返回结构化信息。
 

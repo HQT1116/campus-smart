@@ -105,8 +105,13 @@ class PlannerLoopService:
     async def compose(self,state,message,decision):
         composition='model_generated'
         try:
+            observations=[]
+            from app.services.run_budget import current_memory_context,current_prepared_memory
+            context=current_memory_context.get();scoped=current_prepared_memory.get()
+            if getattr(self,'memory',None) and context and scoped:
+                observations=await self.memory.recall(context,'planner',scoped[3],{'phase':'compose'})
             async with asyncio.timeout(self.settings.planner_compose_timeout_seconds):
-                draft=FinalAnswerDraft.model_validate(await self.model.compose_answer(CompositionRequest(message=message,state=state,decision=decision)))
+                draft=FinalAnswerDraft.model_validate(await self.model.compose_answer(CompositionRequest(message=message,state=state,decision=decision,memory_observations=observations)))
             self._validate_answer(draft,state)
         except (TimeoutError,AppError,ValueError,TypeError,ValidationError):
             composition='deterministic_fallback'

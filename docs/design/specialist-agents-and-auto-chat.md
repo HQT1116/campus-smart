@@ -1,6 +1,6 @@
 # 专业 Agent 与单意图自动聊天设计
 
-2026-12-17 M2a已实现、默认关闭：Planner分批规划/复评/合并与有界重规划、子Agent统一结构化ReAct、可信结果/证据和跨批绑定；新增metadata v4、批次/步骤SSE与0006审计。旧显式/单目标与M1继续兼容。实际模块、接口投影、验证与限制见 [设计](planner-react-orchestration.md) 和 [实施记录](../implementation-planner-react.md)。代码默认关闭不等于本机未启用：本机数据库现为0006，用户当前配置已开启M2a并反馈简单试用可用；默认值、磁盘配置与验收范围见 [交接](../HANDOFF.md)。下一模块为三级记忆，见 [开发准备](three-level-memory.md)；跨会话记忆尚未实现。
+2026-12-20现状：M2a与三级记忆均已实现，代码默认关闭。Planner分批规划/复评/合并、子Agent结构化ReAct、可信结果与跨批绑定见 [设计](planner-react-orchestration.md) 和 [实施记录](../implementation-planner-react.md)。本机数据库已于2026-12-18备份迁移至0007；跨会话情景/可选偏好、主动搜索及命中后原文回查见 [三级记忆设计](three-level-memory.md)。私人记忆不作公共证据、业务参数绑定或确认。磁盘配置、启动阻塞与真实验证范围以 [交接](../HANDOFF.md) 为准。
 
 更新日期：2026-12-17（原单目标/路由设计正文保留2026-12-16阶段边界）。状态：**四专业 Agent 与单意图 auto 已实现**。用户在设计确认后要求实现代码；实现、验证和限制见 [实施记录](../implementation-specialist-agents-auto.md)。本单目标阶段由用户选定多意图提示拆分；后续 M1 的启用行为见下文增量。实施步骤见 [开发计划](../superpowers/plans/2026-12-16-specialist-agents-auto.md)。
 

@@ -37,7 +37,7 @@ async def test_mysql_step_migration_matches_legacy_collation_and_can_resume(part
                 await connection.execute(text('CREATE INDEX ix_tool_run_task_step ON tool_calls(run_id,task_id,step_no,created_at,id)'))
         migrate('upgrade','head')
         async with target.connect() as connection:
-            assert await connection.scalar(text('SELECT version_num FROM alembic_version'))=='0006_agent_steps'
+            assert await connection.scalar(text('SELECT version_num FROM alembic_version'))=='0008_profile_memory'
             rows=(await connection.execute(text("SELECT TABLE_NAME,COLUMN_NAME,COLLATION_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=:db AND (TABLE_NAME='chat_runs' AND COLUMN_NAME IN ('id','conversation_id') OR TABLE_NAME='agent_steps' AND COLUMN_NAME IN ('run_id','conversation_id'))"),dict(db=name))).all()
             assert len(rows)==4 and {row[2] for row in rows}=={'utf8mb4_bin'}
             assert await connection.scalar(text("SELECT COUNT(*) FROM information_schema.TABLE_CONSTRAINTS WHERE TABLE_SCHEMA=:db AND TABLE_NAME='agent_steps' AND CONSTRAINT_TYPE='FOREIGN KEY'"),dict(db=name))==1

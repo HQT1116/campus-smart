@@ -28,11 +28,14 @@ class IntentRoutingService:
         if self.counter.count_messages(messages) > budget:
             raise AppError('INPUT_TOO_LONG', '当前问题与分类上下文超过路由输入预算。')
         turns = []
+        if state.get('memory_policy')=='three_level_v1':
+            turns=[[{'role':r['role'],'content':r['content']}] for r in rows]
         for first, second in zip(rows, rows[1:]):
+            if state.get('memory_policy')=='three_level_v1': break
             if first['role'] == 'user' and second['role'] == 'assistant' and first['run_id'] == second['run_id']:
                 turns.append([{'role': r['role'], 'content': r['content']} for r in (first, second)])
         history = []
-        for turn in reversed(turns[-4:]):
+        for turn in reversed(turns[-8:] if state.get('memory_policy')=='three_level_v1' else turns[-4:]):
             trial = classification_messages(text, turn + history, '')
             if self.counter.count_messages(trial) > budget:
                 break

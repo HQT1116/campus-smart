@@ -1,6 +1,6 @@
 # 受控工具调用实施记录
 
-> 阶段记录说明（2026-12-17整理）：正文中的“本轮”、开关/迁移状态和测试数量属于记录对应阶段。当前代码、本机配置、最近验证和下一模块以 [交接](HANDOFF.md) 与 [路线图](ROADMAP.md) 为准；下一步为三级记忆。
+> 阶段记录说明（2026-12-21收尾更新）：正文中的“本轮”、开关/迁移状态、测试数量及待办属于对应历史阶段。当前代码、最近验证和下一模块以 [交接](HANDOFF.md) 与 [路线图](ROADMAP.md) 为准；三级记忆及统一检索已收尾，下一会话推进MCP工具，记忆质量/规模优化暂缓。
 
 后续状态（阶段 5）：运行时已切换 SQLBusinessAdapter，新增 list_reservations/preview_reservation/preview_bill 和独立 HTTP 用户确认。最新说明见 [业务实施记录](implementation-business.md)；本文以下内存与三个工具说明为阶段 4 历史记录。
 
@@ -61,4 +61,4 @@ tool_start/tool_result 共用 tool_call_id/tool_name/status/elapsed_ms/error_cod
 
 阶段 4 当时最终验证：后端 243 passed、3 skipped、7 warnings，365.58 秒；前端 15 passed，TypeScript 检查及生产构建成功，Vite 5.75 秒。跳过的是专用真实 MySQL/Redis 两项及 Windows 符号链接权限一项；warning 为非法 Embedding 测试的一条序列化提示和 Chroma 六条旧配置提示。前端保留既有大 bundle 提示。git diff --check 通过。当时在线 LLM 在 3C 的认证验证返回 MODEL_AUTH_ERROR，阶段 4 未改变凭据或重试在线调用，因此当时未完成真实供应商工具调用验收；后续充值复验结果见本文开头。最终回答的事实忠实性仍依赖模型提示词约束，功能回归不代替质量测评。usage 沿用最终文本生成计数，暂不合并额外决策调用的 token/费用。公共部署前仍需正式认证。
 
-阶段 4 当时的下一阶段为 5，已完成，见 [业务记录](implementation-business.md)；阶段 6 与在线功能验收也已完成。当前下一模块为三级记忆，见 [开发交接](HANDOFF.md)。
+阶段4当时的下一阶段为5，现已完成，见 [业务记录](implementation-business.md)；阶段6与在线验收、三级记忆及统一检索也已完成。2026-12-21用户选定下一会话推进MCP工具，当前范围和限制见 [开发交接](HANDOFF.md)。

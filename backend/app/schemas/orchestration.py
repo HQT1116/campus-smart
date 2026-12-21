@@ -1,5 +1,7 @@
 """Bounded multi-task wire contracts and immutable internal execution context."""
 from dataclasses import dataclass
+from datetime import datetime,timezone
+from dataclasses import field
 from typing import Literal
 import json
 
@@ -7,6 +9,7 @@ from pydantic import Field, model_validator
 from app.schemas.agent import FrozenModel, AgentResult, KnowledgeMetadata, AutoMessageMetadata, RoutingSummary, RetrievalEvent
 from app.schemas.intent import AgentId, IntentId, TARGET_AGENTS
 from app.schemas.tools import ToolQuota, ToolActivity
+from app.schemas.memory import MemoryObservation
 
 PlanDecision = Literal['execute','needs_clarification','needs_split']
 ReasonCode = Literal['independent_tasks','ambiguous_scope','dependency_required','conditional_request','same_domain_conflict','unsupported_scope']
@@ -74,9 +77,14 @@ class PreparedMemory:
     summary_text: str
     # Tuples of (role,content,seq,run_id), never shared mutable dictionaries.
     rows: tuple[tuple[str,str,int,str], ...]
+    memory_policy: str = 'legacy_v1'
+    working_archived_through_seq: int = 0
+    user_memory_revision: int = 0
+    prepared_at: str = field(default_factory=lambda:datetime.now(timezone.utc).isoformat())
 
     def materialize(self):
-        return ({'context_version':self.context_version,'summary_text':self.summary_text},
+        return ({'context_version':self.context_version,'summary_text':self.summary_text,'memory_policy':self.memory_policy,
+                 'working_archived_through_seq':self.working_archived_through_seq},
                 [dict(zip(('role','content','seq','run_id'),r)) for r in self.rows])
 
 
@@ -93,6 +101,7 @@ class PlannerRequest(FrozenModel):
     history: list[dict[str,str]]
     summary: str
     current_time: str
+    memory_observations: list[MemoryObservation] = Field(default_factory=list,max_length=9)
 
 
 class TokenUsage(FrozenModel):

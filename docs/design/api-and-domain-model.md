@@ -1,14 +1,18 @@
 # API 与领域模型设计
 
-2026-12-17 三级记忆新增契约（**方案已编写，尚无代码**）：见 [技术方案](three-level-memory.md#8-数据模型与迁移) 和 [计划](../superpowers/plans/2026-12-17-three-level-memory.md)。拟新增工作策略/边界、5张记忆表与0007迁移；管理接口GET /api/v1/memories、GET /api/v1/memories/{memory_id}、PATCH /api/v1/memories/preferences/{preference_key}、DELETE /api/v1/memories/{memory_id}，更正/删除带Idempotency-Key和expected_version。新增独立memory_status SSE及消息/run的memory_activity安全字段，保持metadata v1–v4不变。参数错误沿用400；当前接口/表仍以下方已实现内容为准，不将计划端点当作已上线。
+2026-12-21模型接口统一为retrieve_memory(MemoryRetrievalArgs)及ReAct memory_retrieve，返回私人MemoryRetrievalResult；Recall决策kind=retrieve。统一五种mode、targets、改写/关键词/时间/范围/角色/limit/return_fields/cursor，结果含items.fields、total_matches或candidate_count、retrieval_id/query_id、分页与完整性标记，交付前按服务端query_id重新SQL核验。MemoryObservation容纳该结果；两类模型请求带current_time/user_timezone，Recall另有剩余额度。memory_activity新增operation=retrieve，公开步骤映射tool/retrieve_memory；安全状态/数量/固定activity_id等可见，无查询条件、正文、记忆/来源ID或游标。HTTP路由与metadata v1–v4不变；新能力表只展示统一检索及来源读取，旧动作保留运行时解析兼容。详见 [统一契约](unified-memory-retrieval.md)，旧 [历史查询契约](three-level-memory.md#66-通用原始对话条件查询2026-12-21-范围修正) 保留兼容说明。
 
-2026-12-17协议总览：metadata v1为旧knowledge，v2为auto单目标，v3为M1，v4为M2a批次/步骤/报告；幂等指纹仍为v2。0005增加ToolCall.task_id，0006增加ToolCall.step_no与AgentStep。跨会话记忆没有表或API；以下早期阶段“无迁移”只适用于该阶段。
+2026-12-20 情景来源原文回查已实现：模型内部只读 read_memory_source 仅接受同消费者同父run已检索情景的 memory_id/offset/limit；SQL核验来源，分页并明确标记超长片段。无新增HTTP接口、表或迁移。memory_activity.operation扩展read_source，SSE/历史/run只恢复数量、状态和安全错误码，不携带原文或来源ID；metadata v1–v4不变。完整契约见 [三级记忆来源回查](three-level-memory.md#64-情景来源原文回查2026-12-18-增量)。
 
-2026-12-17 M2a已实现、默认关闭：Planner分批规划/复评/合并与有界重规划、子Agent统一结构化ReAct、可信结果/证据和跨批绑定；新增metadata v4、批次/步骤SSE与0006审计。旧显式/单目标与M1继续兼容。实际模块、接口投影、验证与限制见 [设计](planner-react-orchestration.md) 和 [实施记录](../implementation-planner-react.md)。代码默认关闭不等于本机未启用：本机数据库现为0006，用户当前配置已开启M2a并反馈简单试用可用；默认值、磁盘配置与验收范围见 [交接](../HANDOFF.md)。下一模块为三级记忆，见 [开发准备](three-level-memory.md)；跨会话记忆尚未实现。
+2026-12-17 三级记忆契约已实现，默认关闭：见 [技术方案](three-level-memory.md#8-数据模型与迁移) 和 [实施记录](../implementation-three-level-memory.md)。0007新增会话工作策略/边界及5张记忆表。GET /api/v1/memories（kind/page/page_size）、GET /api/v1/memories/{memory_id}、PATCH /api/v1/memories/preferences/{preference_key}、DELETE /api/v1/memories/{memory_id}已接入服务端身份；更正/删除带UUID Idempotency-Key和expected_version。新增memory_status SSE及消息/run的memory_activity安全字段，保持metadata v1–v4。参数400、越权404、版本/幂等冲突409、依赖失败503。源码和本机库均0007（2026-12-18备份迁移）；其他环境先迁移后启动。
+
+2026-12-17协议总览：metadata v1为旧knowledge，v2为auto单目标，v3为M1，v4为M2a批次/步骤/报告；幂等指纹仍为v2。0005增加ToolCall.task_id，0006增加ToolCall.step_no与AgentStep。0007增加跨会话记忆表与管理API；以下早期阶段“无迁移”只适用于该阶段。
+
+2026-12-17 M2a已实现、默认关闭：Planner分批规划/复评/合并与有界重规划、子Agent统一结构化ReAct、可信结果/证据和跨批绑定；新增metadata v4、批次/步骤SSE与0006审计。旧显式/单目标与M1继续兼容。实际模块、接口投影、验证与限制见 [设计](planner-react-orchestration.md) 和 [实施记录](../implementation-planner-react.md)。代码默认关闭不等于本机未启用：本机数据库已于2026-12-18升级至0007，用户当前配置已开启M2a并反馈简单试用可用；默认值、磁盘配置与验收范围见 [交接](../HANDOFF.md)。三级记忆已实现、默认关闭；源码和本机库均0007，见 [实施记录](../implementation-three-level-memory.md)。
 
 更新日期：2026-12-17（原单目标/路由设计正文保留2026-12-16阶段边界）。本文件汇总当前契约及专业 Agent/auto 增量；历史实施数字见各模块实施记录，开发进度见 [ROADMAP](../ROADMAP.md)。
 
-多 Agent M1 已实现，默认关闭：请求仍为原 auto，独立 intent/route 只读边界不变；metadata v3、规划/任务 SSE、可空 ToolCall.task_id 与 Alembic 0005_tool_task_id 已加入代码。沿用一个父 run/assistant、幂等 v2、服务端身份和独立 HTTP 确认。本机库已为0006；其他环境启动新后端前先核对并应用head。当前开关/验收见交接。完整字段、状态/权限和旧版本兼容见 [技术设计](multi-agent-orchestration.md)，验证见 [实施记录](../implementation-multi-agent.md)。
+多 Agent M1 已实现，默认关闭：请求仍为原 auto，独立 intent/route 只读边界不变；metadata v3、规划/任务 SSE、可空 ToolCall.task_id 与 Alembic 0005_tool_task_id 已加入代码。沿用一个父 run/assistant、幂等 v2、服务端身份和独立 HTTP 确认。本机库已为0007；其他环境启动新后端前先核对并应用head。当前开关/验收见交接。完整字段、状态/权限和旧版本兼容见 [技术设计](multi-agent-orchestration.md)，验证见 [实施记录](../implementation-multi-agent.md)。
 
 ## 边界
 
@@ -16,7 +20,7 @@ FastAPI 路由只负责协议转换和依赖注入；领域服务负责会话、
 
 ## 核心模型
 
-当前模型为 Conversation、Message、ChatRun、RAG 知识库模型、ToolCall、AgentStep、Venue、BusinessDraft、BusinessPreview、Reservation、Bill、BusinessEvent。User 与通用 AuditEvent 尚未实现。私人资源必须有可校验的用户归属；消息通过会话和运行关联用户。业务 idempotency_key 保存在 BusinessPreview，结果以 preview_id 关联，不在 Reservation/Bill 重复保存；聊天运行用 (conversation_id, client_request_id) 去重。状态由服务端约束，禁止用模型自由文本驱动状态机。
+当前模型为MemoryUserState、MemoryCompaction、MemoryRecord、MemoryOperation、MemoryAccessAudit，以及Conversation、Message、ChatRun、RAG 知识库模型、ToolCall、AgentStep、Venue、BusinessDraft、BusinessPreview、Reservation、Bill、BusinessEvent。User 与通用 AuditEvent 尚未实现。私人资源必须有可校验的用户归属；消息通过会话和运行关联用户。业务 idempotency_key 保存在 BusinessPreview，结果以 preview_id 关联，不在 Reservation/Bill 重复保存；聊天运行用 (conversation_id, client_request_id) 去重。状态由服务端约束，禁止用模型自由文本驱动状态机。
 
 实现状态（2026-12-15）：已落库聊天、RAG、ToolCall（0003），以及阶段 5 的 Venue、BusinessDraft、BusinessPreview、Reservation、Bill、BusinessEvent（0004）。User/正式认证和通用 AuditEvent 留到后续；业务为持久化模拟数据。幂等键保存在 BusinessPreview，与结果及业务审计同事务提交。
 
@@ -45,3 +49,5 @@ FastAPI 路由只负责协议转换和依赖注入；领域服务负责会话、
 2026-12-15 阶段 4：聊天 answer_mode 增加 tools；AGENT_ENABLED 关闭时接受运行前返回 AGENT_NOT_CONFIGURED。新增 Alembic 0003_tool_calls 和 ToolCall 模型；tool_start/tool_result 携带 tool_call_id/tool_name/status/elapsed_ms/error_code/message。历史和快照的消息增加 tool_calls（无记录为空数组），按会话和用户归属读取。GET /bills 去掉身份/创建时间字段，返回标准化本人账单；availability 增加真实 ISO 日期校验。详见 [Agent 设计](agent-orchestration.md)。
 
 错误包含 code、message、request_id，可在 details 中返回恢复所需运行信息。当前 API 参数错误为 400，非开发环境无正式身份为 401，资源不存在或不属于本人为 404，冲突为 409，依赖不可用/模型超时为 503；没有统一“超时必定 504”的实现。私人会话、消息、运行和业务预览对“无权访问”与“不存在”统一返回 404。流开始后使用 SSE error 表达异常，不再修改 HTTP 状态。/health 仅返回存活状态。
+
+2026-12-21画像增量：PATCH偏好key采用1–64字符snake_case开放类别，保留内置值域并拒绝敏感类别名称；memory_activity.operation新增profile。0008新增memory_profile_jobs及两处profile_job_id关联，无新HTTP路由。本人权限、版本/幂等和错误结构保留，见 [画像设计](profile-memory-cadence.md)。

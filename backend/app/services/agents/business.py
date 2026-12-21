@@ -21,6 +21,8 @@ class BusinessAgent:
             return
         options = {'prepared':task_context.prepared,'task':task_context.task} if task_context else {}
         messages = await self.memory.build(context.user_id, context.conversation_id, context.message, context.run_id, tools=True, **options)
+        if hasattr(self.memory,'recall_messages'):
+            messages=await self.memory.recall_messages(context,self.agent_id,messages,options.get('prepared'))
         queue, results = asyncio.Queue(maxsize=32), []
 
         async def emit(kind, payload):

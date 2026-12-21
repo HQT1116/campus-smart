@@ -8,6 +8,8 @@ from app.schemas.agent import FrozenModel, AgentContext
 from app.schemas.intent import AgentId, IntentId
 from app.schemas.orchestration import PreparedMemory, SafeError
 from app.schemas.knowledge import KnowledgeSource
+from app.schemas.memory import ChatHistoryArgs,MemorySearchArgs,MemorySourceArgs,MemoryObservation
+from app.schemas.memory_retrieval import MemoryRetrievalArgs
 
 TaskId = Annotated[str, Field(pattern=r'^t[1-8]$')]
 GoalId = Annotated[str, Field(pattern=r'^g[1-4]$')]
@@ -154,7 +156,27 @@ class FinishAction(RuntimeModel):
     unresolved_items: list[UnresolvedItem] = Field(default_factory=list,max_length=4)
 
 
-AgentAction = Annotated[ToolAction | RetrieveAction | FinishAction, Field(discriminator='kind')]
+class MemorySearchAction(RuntimeModel):
+    kind: Literal['memory_search']
+    arguments: MemorySearchArgs
+
+
+class MemoryReadSourceAction(RuntimeModel):
+    kind: Literal['memory_read_source']
+    arguments: MemorySourceArgs
+
+
+class MemoryQueryHistoryAction(RuntimeModel):
+    kind: Literal['memory_query_history']
+    arguments: ChatHistoryArgs
+
+
+class MemoryRetrieveAction(RuntimeModel):
+    kind: Literal['memory_retrieve']
+    arguments: MemoryRetrievalArgs
+
+
+AgentAction = Annotated[ToolAction | RetrieveAction | MemorySearchAction | MemoryReadSourceAction | MemoryQueryHistoryAction | MemoryRetrieveAction | FinishAction, Field(discriminator='kind')]
 ActionAdapter = TypeAdapter(AgentAction)
 
 
@@ -377,6 +399,10 @@ class AgentActionRequest(RuntimeModel):
     allowed_tools: list[str]
     step_no: int = Field(ge=1,le=5)
     step_limit: int = Field(ge=1,le=5)
+    memory_observations: list[MemoryObservation] = Field(default_factory=list,max_length=9)
+    memory_search_enabled: bool = False
+    current_time: str|None=None
+    user_timezone: Literal['Asia/Shanghai']='Asia/Shanghai'
 
 
 class RunBudget(Protocol):

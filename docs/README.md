@@ -1,6 +1,12 @@
 # 技术文档入口
 
-**当前下一步：三级记忆。** [技术方案](design/three-level-memory.md) 与 [开发计划](superpowers/plans/2026-12-17-three-level-memory.md) 已编写，用户确定15条触发/最早5条归档、模型自动偏好和主动长期检索；代码未实现。[本次审计](documentation-audit.md) 区分本次设计与此前代码事实。M2a本机状态和代码验证见 [交接](HANDOFF.md)，“默认关闭”指代码默认值。
+同日最新画像规则见 [画像聚合设计](design/profile-memory-cadence.md)、[开发计划](superpowers/plans/2026-12-21-profile-memory-cadence.md)：每用户五次成功摘要独立提取，类别开放、可为空、去重与重试。源码head0008，现有库本轮未迁移；运行说明和验证以 [实施记录](implementation-three-level-memory.md) 为准。
+
+2026-12-21记忆阶段按现有范围收尾，下一模块为MCP工具。新会话从 [HANDOFF](HANDOFF.md)、[收尾核查](audit-memory-handoff-2026-12-21.md) 与 [MCP准备计划](superpowers/plans/2026-12-21-mcp-tools-next-session.md) 开始；MCP设计/代码未开始，记忆质量/规模优化已明确暂缓。
+
+2026-12-21最新入口为统一retrieve_memory：模型选择语义/关键词/时间/混合/顺序浏览并生成有类型参数，统一返回投影、数量、分页及覆盖提示。Planner和专业Agent初始仅工作记忆，长期内容主动检索；旧搜索及历史查询保留解析兼容。先读 [统一检索设计](design/unified-memory-retrieval.md)、[开发计划](superpowers/plans/2026-12-21-unified-memory-retrieval.md) 与 [实施记录最新节](implementation-three-level-memory.md#2026-12-21-统一记忆检索工具)。MEMORY_RETRIEVAL_*有默认值，召回输出默认768；无新迁移/HTTP接口，未修改真实.env或重启。
+
+**三级记忆已实现，代码默认关闭；已加入Agent主动回查情景来源原文，2026-12-21补充当前会话起点检索。** 15条触发/最早5条归档、允许为空且去重的自动偏好、长期记忆主动检索、管理API/UI和维护命令已加入。见 [技术方案](design/three-level-memory.md)、[计划执行状态](superpowers/plans/2026-12-17-three-level-memory.md)、[回查计划](superpowers/plans/2026-12-18-memory-source-read.md)、[实施记录](implementation-three-level-memory.md) 和 [交接](HANDOFF.md)。回查/起点增量无需新迁移，源码和本机库均0007。2026-12-18核查到3批提交、3条有效情景已入私人Chroma，管理GET可见；当时主动召回有历史降级记录，证据见 [专项核查](audit-three-level-memory-2026-12-18.md)。2026-12-21当前真实.env已恢复15/5，上次触发值冲突已消除；开发者未改真实.env或重启服务。
 
 2026-12-17 增量：[Planner闭环、结构化通信与子Agent ReAct（M2a）](design/planner-react-orchestration.md) 已实现，默认关闭；新增v4批次/步骤展示和0006迁移。[实施计划](superpowers/plans/2026-12-17-planner-react-orchestration.md) 与 [实施记录](implementation-planner-react.md) 记录验证、启用和限制。M2b继续后置。
 
@@ -8,7 +14,7 @@
 
 专业 Agent 与单意图自动聊天已实现：[技术设计](design/specialist-agents-and-auto-chat.md)、[实施计划](superpowers/plans/2026-12-16-specialist-agents-auto.md)、[实施记录](implementation-specialist-agents-auto.md)。单意图基线及多 Agent 开关关闭时，多意图提示拆分；开启后按PLANNER_LOOP_ENABLED选择M1或M2a。
 
-多 Agent M1 已实现：核心 Planner 分配独立任务、有界并行、部分失败保留结果、metadata v3 与前端恢复。默认关闭，代码迁移 head 0006_agent_steps，本机开发库已备份并迁移至0006，用户当前配置已开启M2a并反馈简单试用可用；正式验收边界见交接。[技术设计](design/multi-agent-orchestration.md)、[计划](superpowers/plans/2026-12-16-multi-agent-orchestration.md) 与 [实施记录](implementation-multi-agent.md) 已同步；真实多 Agent 功能验收与 M2a新设计见开头，M2b继续单列。
+多 Agent M1 已实现：核心 Planner 分配独立任务、有界并行、部分失败保留结果、metadata v3 与前端恢复。默认关闭，代码迁移head 0007_three_level_memory，本机开发库已备份并迁移至0007，用户当前配置已开启M2a并反馈简单试用可用；正式验收边界见交接。[技术设计](design/multi-agent-orchestration.md)、[计划](superpowers/plans/2026-12-16-multi-agent-orchestration.md) 与 [实施记录](implementation-multi-agent.md) 已同步；真实多 Agent 功能验收与 M2a新设计见开头，M2b继续单列。
 
 ## 文档职责与阅读顺序
 
@@ -25,13 +31,13 @@
 | [deployment.md](deployment.md)、[README](../README.md)、[troubleshooting.md](troubleshooting.md) | 启动、维护与故障定位 | 源码开发和容器路径分开；/health 只表示存活 |
 | [documentation-audit.md](documentation-audit.md) | 本次文档一致性检查 | 记录修正、对照依据和仍保留的边界 |
 | [superpowers/plans/](superpowers/plans/) | 实施计划、进度复选框与历史审查原稿 | 先读计划状态；auto 计划已执行，部署验证边界见实施记录，历史计划不能替代当前 ROADMAP |
-| [智能客服.md](../智能客服.md) | 原始设想和讲解素材 | 不作为实现清单；M1 已实现，M2a跨批依赖已实现，M2b/MCP/跨会话记忆/画像尚未实现 |
+| [智能客服.md](../智能客服.md) | 原始设想和讲解素材 | 不作为实现清单；M1 已实现，M2a跨批依赖已实现，跨会话记忆/画像已实现且默认关闭；M2b/MCP后置 |
 
 发现实现与现行契约冲突时，应核对代码、Schema、迁移和实际验收证据并修正文档；不能仅因为旧文档或旧任务计划写过就修改已验证的业务边界。一个文档后段的历史失败不推翻开头引用的后续复验。
 
 ## 按模块查阅
 
-- 聊天/记忆：[设计](design/chat-and-memory.md)、[历史实施](implementation-chat.md)；下一阶段 [三级记忆技术方案](design/three-level-memory.md) 与 [开发计划](superpowers/plans/2026-12-17-three-level-memory.md) 已编写，尚未实现跨会话情景与偏好。
+- 聊天/记忆：[设计](design/chat-and-memory.md)、[历史实施](implementation-chat.md)；[三级记忆技术方案](design/three-level-memory.md)、[计划](superpowers/plans/2026-12-17-three-level-memory.md) 与 [实施记录](implementation-three-level-memory.md) 对应已实现的跨会话情景与可选偏好。
 - 意图识别与自动路由：[设计](design/intent-routing.md)、[实施记录](implementation-intent-routing.md)；独立路由保持只读，专业 Agent/auto 已实现，多 Agent M1 已实现，默认关闭。
 - 专业 Agent 与单意图自动聊天：[设计](design/specialist-agents-and-auto-chat.md)、[实施计划](superpowers/plans/2026-12-16-specialist-agents-auto.md)、[实施记录](implementation-specialist-agents-auto.md)；auto/四专业 Agent 已实现，多 Agent M1 已实现，默认关闭。
 - 多 Agent 规划与编排：[技术设计](design/multi-agent-orchestration.md)、[M1 开发计划](superpowers/plans/2026-12-16-multi-agent-orchestration.md)、[实施记录](implementation-multi-agent.md)；M1代码与自动化完成，默认关闭；[M2a闭环设计](design/planner-react-orchestration.md)/[新计划](superpowers/plans/2026-12-17-planner-react-orchestration.md)代码已实现、默认关闭，验证见实施记录。

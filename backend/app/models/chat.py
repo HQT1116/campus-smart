@@ -23,6 +23,8 @@ class Conversation(Base):
     title: Mapped[str] = mapped_column(String(80), default="新对话")
     next_message_seq: Mapped[int] = mapped_column(Integer, default=1)
     context_version: Mapped[int] = mapped_column(Integer, default=0)
+    memory_policy: Mapped[str] = mapped_column(String(24),default='legacy_v1',server_default='legacy_v1')
+    working_archived_through_seq: Mapped[int] = mapped_column(Integer,default=0,server_default='0')
     active_run_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     summary_text: Mapped[str | None] = mapped_column(TEXT, nullable=True)
     summary_through_seq: Mapped[int] = mapped_column(Integer, default=0)

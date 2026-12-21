@@ -210,15 +210,17 @@ class OpenAIModel:
         from app.adapters.agent_runtime import parse_json
         from app.adapters.tokens import Utf8TokenCounter
         if Utf8TokenCounter().count_messages(messages) > min(self.settings.runtime_input_max_tokens,self.settings.llm_context_window-max_tokens-self.settings.chat_token_reserve):
-            raise AppError(code,'结构化任务上下文超过容量，请缩小问题范围。',503)
+            raise AppError(code,'结构化任务上下文超过容量，请缩小问题范围。',503,{'reason':'input_limit'})
         await reserve_model_request()
         async with model_errors():
             response=await self.client.chat.completions.create(model=self.settings.llm_model,messages=messages,
                 max_tokens=max_tokens,extra_body=self.settings.llm_extra_body or None)
         try:
             choice=response.choices[0]
+            if choice.finish_reason=='length':
+                raise AppError(code,'模型结构化输出达到长度上限。',503,{'reason':'output_truncated'})
             if choice.finish_reason!='stop' or choice.message.tool_calls or choice.message.function_call: raise ValueError('Invalid finish')
             raw=choice.message.content
         except (ValueError,AttributeError,IndexError,TypeError):
-            raise AppError(code,'结构化任务结果不完整。',503) from None
+            raise AppError(code,'结构化任务结果不完整。',503,{'reason':'output_incomplete'}) from None
         return parse_json(raw,adapter,limit,code)

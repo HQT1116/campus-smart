@@ -11,6 +11,8 @@ class GeneralAgent:
         self.memory.validate_input(context.message, 'chat')
         options = {'prepared':task_context.prepared,'task':task_context.task} if task_context else {}
         messages = await self.memory.build(context.user_id, context.conversation_id, context.message, context.run_id, **options)
+        if hasattr(self.memory,'recall_messages'):
+            messages=await self.memory.recall_messages(context,self.agent_id,messages,options.get('prepared'))
         source = answer_events(self.model.stream(messages), self.agent_id, self.settings)
         try:
             async for event in source:

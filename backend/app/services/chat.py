@@ -15,7 +15,7 @@ log = logging.getLogger(__name__)
 
 
 class ChatService:
-    def __init__(self, repo, memory, model, settings, rag=None, agent=None, *, intent=None, dispatcher=None, orchestrator=None, planner_loop=None):
+    def __init__(self, repo, memory, model, settings, rag=None, agent=None, *, intent=None, dispatcher=None, orchestrator=None, planner_loop=None, compaction=None,profiles=None):
         self.repo, self.memory, self.model, self.settings = repo, memory, model, settings
         self.tasks = set()
         self.rag = rag
@@ -23,6 +23,8 @@ class ChatService:
         self.intent, self.dispatcher = intent, dispatcher
         self.orchestrator=orchestrator
         self.planner_loop=planner_loop
+        self.compaction=compaction
+        self.profiles=profiles
 
     async def accept(self, user, cid, key, text, answer_mode="chat"):
         if self.model is None:
@@ -59,6 +61,19 @@ class ChatService:
         except Exception as exc:
             log.info("memory_refresh_failed run_id=%s error_type=%s", rid, type(exc).__name__)
 
+    async def _maintain(self,context,*,reserve_final=False):
+        for service in (self.compaction,self.profiles if not reserve_final else None):
+            if service is None: continue
+            try:
+                remaining=context.deadline-monotonic()
+                if remaining>1:
+                    async with asyncio.timeout(min(remaining-.1,self.settings.memory_compaction_timeout_seconds)):
+                        if service is self.compaction: await service.process_one(context,reserve_final=reserve_final)
+                        else: await service.process_one(context)
+            except asyncio.CancelledError: raise
+            except Exception as exc:
+                log.info('memory_maintenance_deferred run_id=%s error_type=%s',context.run_id,type(exc).__name__)
+
     async def _failure(self, user, ids, text, status, code, message, metadata=None, execution_elapsed_ms=None):
         # A connection failure during COMMIT can be ambiguous: inspect first.
         async with asyncio.timeout(5):
@@ -77,6 +92,7 @@ class ChatService:
             source = KnowledgeAgent(self.memory, self.rag, self.model, self.settings).stream(context)
         elif mode == 'tools':
             messages = await self.memory.build(context.user_id, context.conversation_id, context.message, context.run_id, tools=True)
+            messages=await self.memory.recall_messages(context,'tools_agent',messages)
             source = answer_events(self.agent.stream(context.user_id, context.ids(), messages, emit), 'venue_agent', self.settings)
         else:
             source = GeneralAgent(self.memory, self.model, self.settings).stream(context)
@@ -100,18 +116,26 @@ class ChatService:
         execution_started = None
         multi = None
         budget_token=None
+        scoped_tokens=[]
         try:
             async with asyncio.timeout(self.settings.chat_total_timeout_seconds):
                 await self.repo.start(user, cid, rid)
                 mode = ids.get('answer_mode', 'chat')
-                if mode=='auto' and self.settings.planner_loop_enabled:
+                if self.settings.three_level_memory_enabled or (mode=='auto' and self.settings.planner_loop_enabled):
                     from app.services.run_budget import current_budget,RunBudgetState
-                    budget_token=current_budget.set(RunBudgetState(self.settings.orchestration_max_llm_calls,
-                        self.settings.orchestration_max_tool_calls,started+self.settings.chat_total_timeout_seconds))
+                    multi_budget=mode=='auto' and self.settings.multi_agent_enabled
+                    budget_token=current_budget.set(RunBudgetState(self.settings.orchestration_max_llm_calls if multi_budget else 12,
+                        self.settings.orchestration_max_tool_calls if multi_budget else 8,started+self.settings.chat_total_timeout_seconds))
                 context = AgentContext(user_id=user, message=text, deadline=started+self.settings.chat_total_timeout_seconds,
                     **{k:ids[k] for k in ('conversation_id','run_id','user_message_id','assistant_message_id')})
                 async def emit(kind, payload):
                     await queue.put((kind, payload))
+                if self.settings.three_level_memory_enabled:
+                    from app.services.run_budget import current_memory_context,current_memory_emit,current_prepared_memory
+                    scoped_tokens=[(current_memory_context,current_memory_context.set(context)),(current_memory_emit,current_memory_emit.set(emit))]
+                    await self._maintain(context,reserve_final=True)
+                    prepared=await self.memory.prepare(user,cid,rid)
+                    scoped_tokens.append((current_prepared_memory,current_prepared_memory.set((user,cid,rid,prepared))))
                 if mode == 'auto':
                     metadata = AutoMessageMetadata().model_dump()
                     route = await self.intent.route(user, cid, text)
@@ -136,6 +160,7 @@ class ChatService:
                         persisting=True
                         await self.repo.finish(user,cid,rid,partial,'completed',usage=None,model=model,metadata=metadata)
                         terminal='completed'
+                        await self._maintain(context)
                         await self._refresh(user,cid,rid)
                         await queue.put(('done',self._done(ids,None,metadata)))
                         return
@@ -225,6 +250,7 @@ class ChatService:
                 kwargs = {"metadata":metadata} if metadata is not None else {}
                 await self.repo.finish(user, cid, rid, partial, "completed", usage=usage, model=model, **kwargs)
                 terminal = "completed"
+                await self._maintain(context)
                 await self._refresh(user,cid,rid)
                 await queue.put(("done", self._done(ids,usage,metadata)))
         except asyncio.CancelledError:
@@ -265,6 +291,7 @@ class ChatService:
                         'AGENT_TARGET_NOT_AVAILABLE','AGENT_DISPATCH_INVALID')}))
             log.info("chat_failure run_id=%s error_type=%s code=%s", rid, type(exc).__name__, code)
         finally:
+            for variable,token in reversed(scoped_tokens): variable.reset(token)
             if budget_token is not None:
                 from app.services.run_budget import current_budget
                 current_budget.reset(budget_token)

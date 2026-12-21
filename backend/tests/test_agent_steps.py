@@ -31,7 +31,7 @@ def test_step_migration_resumes_after_partial_ddl_was_committed(tmp_path,stage):
     url=f'sqlite+aiosqlite:///{path}'
     migrate(url,'upgrade','0005_tool_task_id')
     if stage in ('table','complete'):
-        migrate(url,'upgrade','head')
+        migrate(url,'upgrade','0006_agent_steps')
         with sqlite3.connect(path) as db:
             if stage=='table': db.execute('DROP INDEX ix_agent_step_run')
             db.execute("UPDATE alembic_version SET version_num='0005_tool_task_id'")
@@ -41,7 +41,7 @@ def test_step_migration_resumes_after_partial_ddl_was_committed(tmp_path,stage):
             if stage=='index': db.execute('CREATE INDEX ix_tool_run_task_step ON tool_calls(run_id,task_id,step_no,created_at,id)')
     migrate(url,'upgrade','head')
     with sqlite3.connect(path) as db:
-        assert db.execute('SELECT version_num FROM alembic_version').fetchone()[0]=='0006_agent_steps'
+        assert db.execute('SELECT version_num FROM alembic_version').fetchone()[0]=='0008_profile_memory'
         assert db.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='agent_steps'").fetchone()[0]==1
 
 

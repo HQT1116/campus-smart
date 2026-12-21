@@ -34,13 +34,37 @@ class AgentService:
         self.model, self.executor, self.settings = model, executor, settings
         self.policy = policy
 
-    def _budget(self, messages, definitions):
-        # Includes tool schemas, call argument JSON and correlated tool results.
-        size = len(json.dumps({'messages':messages, 'tools':definitions}, ensure_ascii=False).encode('utf-8'))
-        if size > self.settings.input_budget:
-            raise AppError('AGENT_CONTEXT_LIMIT', '校园服务查询上下文过长，请缩小范围或新建对话。', 400)
+    @staticmethod
+    def _is_recall(message):
+        return message.get('role') == 'user' and message.get('content', '').startswith('主动检索的私人历史资料（')
 
-    async def _answer(self, messages):
+    def _budget(self, messages, definitions, history, recall=()):
+        # Only the initial historical groups are optional. Current input, policy,
+        # task scope and all calls/results produced in this run remain intact.
+        messages = list(messages)
+        while len(json.dumps({'messages':messages, 'tools':definitions}, ensure_ascii=False).encode('utf-8')) > self.settings.input_budget:
+            if history:
+                oldest = history.pop(0)
+                messages = [m for m in messages if not any(m is old for old in oldest)]
+                continue
+            if any(m is background for m in messages for background in recall):
+                messages = [m for m in messages if not any(m is background for background in recall)]
+                continue
+            raise AppError('AGENT_CONTEXT_LIMIT', '校园服务查询上下文过长，请缩小范围或新建对话。', 400)
+        return messages
+
+    async def _answer(self, messages, history, current):
+        from app.services.run_budget import current_memory_context
+        context=current_memory_context.get()
+        if context and getattr(self,'memory',None):
+            consumer=getattr(self,'memory_consumer','tools_agent')
+            # Refresh only background; user text resembling a recall marker must
+            # never disappear. Restore the fixed current-question boundary.
+            current_index = next(i for i, m in enumerate(messages) if m is current)
+            messages=await self.memory.refresh_recall_messages(context,consumer,[m for m in messages if m is not current])
+            messages=messages[:current_index]+[current]+messages[current_index:]
+        recall = [m for m in messages if m is not current and self._is_recall(m)]
+        messages = self._budget(messages, [], history, recall)
         # Hold only a possible marker prefix so split deltas cannot leak it.
         marker, pending = '<｜DSML｜', ''
         source = self.model.stream(messages)
@@ -86,20 +110,39 @@ class AgentService:
         messages = [dict(m) for m in messages]
         messages[0] = {'role':'system','content':(self.policy.system_prompt if self.policy else TOOLS_SYSTEM) + ' 当前日期：' + datetime.now(ZoneInfo('Asia/Shanghai')).date().isoformat()}
         messages[0]['content'] += task_scope(task_context.task if task_context else None)
+        current = messages[-1]
+        # Memory.build/attach_recall put the current question last. Freeze that
+        # boundary before appending any tools, rather than inferring it later.
+        from app.services.run_budget import current_prepared_memory
+        scoped = current_prepared_memory.get()
+        prepared = task_context.prepared if task_context else (
+            scoped[3] if scoped is not None and scoped[:3] == (user, ids['conversation_id'], ids['run_id']) else None)
+        recall = [m for m in messages[1:-1] if self._is_recall(m)]
+        prior = [m for m in messages[1:-1] if not self._is_recall(m)]
+        history = []
+        for message in prior:
+            if (getattr(prepared, 'memory_policy', 'legacy_v1') != 'three_level_v1'
+                    and message.get('role') == 'assistant' and history
+                    and len(history[-1]) == 1 and history[-1][0].get('role') == 'user'
+                    and not history[-1][0].get('content', '').startswith('以下是较早对话的摘要资料（')):
+                history[-1].append(message)
+            elif message.get('role') != 'system':
+                history.append([message])
+        messages = [messages[0]] + prior + [messages[-1]]
         seen, calls = set(), 0
         for step in range(self.settings.agent_max_steps):
-            self._budget(messages, definitions)
+            messages = self._budget(messages, definitions, history)
             try:
+                # Recalled background may shape the final wording, never tool parameters.
                 decision = ToolDecision.model_validate(await self.model.decide_tools(messages, definitions))
             except ValidationError:
                 raise AppError('MODEL_TOOL_RESPONSE_INVALID', '模型工具请求格式无效。', 503) from None
             if not decision.calls:
-                final = messages + [{'role':'system','content':
+                final = messages + recall + [{'role':'system','content':
                     '工具调用阶段已经结束，现在只输出面向用户的自然语言回答或追问，不再调用工具。'
                     '不得输出工具协议、内部标记、函数调用或伪造工具结果，不得声称执行未完成的操作。'
                     '用户用文字确认时，只引导核对界面预览并点击确认按钮；不要查询账单或预约来代替确认。'}]
-                self._budget(final, [])
-                source = self._answer(final)
+                source = self._answer(final, history, current)
                 try:
                     async for chunk in source:
                         yield chunk
@@ -117,11 +160,13 @@ class AgentService:
             assistant = {'role':'assistant','content':'','tool_calls':[
                 {'id':c.id,'type':'function','function':{'name':c.name,
                  'arguments':json.dumps(c.arguments, ensure_ascii=False)}} for c in decision.calls]}
-            self._budget(messages + [assistant], definitions)
-            messages.append(assistant)
+            messages = self._budget(messages + [assistant], definitions, history)
             for request in decision.calls:
                 seen.add(request.id)
                 calls += 1
+                from app.services.run_budget import current_budget
+                budget=current_budget.get()
+                if budget is not None: await budget.reserve_action()
                 result = await self.executor.execute(context, request, emit, **({'policy':self.policy} if self.policy else {}),
                     **({'quota':task_context.tool_quota} if task_context else {}))
                 if results is not None and request.name in ('preview_reservation','preview_bill'):

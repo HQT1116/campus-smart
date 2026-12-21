@@ -2,6 +2,7 @@ import { computed, ref } from 'vue'
 import {checkPlannerMetadata} from '../services/plannerLoop.ts'
 import { defineStore } from 'pinia'
 import {initialMulti,queuedTask,checkMultiMetadata} from '../services/multi.ts'
+import {memoryActivity} from '../services/memory.ts'
 import { ApiError, createConversation, listConversations, getHistory, getRun, streamChat, toolActivity, autoMetadata, knowledgeMetadata, type KnowledgeMetadata, type ChatMessage, type Conversation, type AnswerMode } from '../services/api.ts'
 
 export const useChatStore = defineStore('chat', () => {
@@ -109,6 +110,14 @@ export const useChatStore = defineStore('chat', () => {
           userId = u.id; assistantId = a.id
         }
         const a = messages.value.find(m => m.id === assistantId)
+        if(event.type==='memory_status'){
+          if(!accepted||!a)throw new Error('记忆活动没有对应消息。')
+          const activity=memoryActivity(event.memory_activity)
+          a.memory_activity??=[]
+          const index=a.memory_activity.findIndex(x=>x.activity_id===activity.activity_id)
+          if(index<0)a.memory_activity.push(activity);else a.memory_activity[index]=activity
+          return
+        }
         if(event.metadata_schema_version===4||event.metadata?.schema_version===4){
           if(!a)throw new Error('多轮状态没有对应消息。')
           checkPlannerMetadata(event.metadata);a.metadata=event.metadata

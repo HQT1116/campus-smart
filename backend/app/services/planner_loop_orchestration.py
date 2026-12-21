@@ -23,7 +23,7 @@ class PlannerLoopOrchestrator:
         from app.services.react_runtime import ReActRuntime
         runtime=self.runtime
         if isinstance(runtime,ReActRuntime):
-            runtime=ReActRuntime(runtime.model,runtime.tools,runtime.rag,runtime.audit,runtime.repo,runtime.settings)
+            runtime=ReActRuntime(runtime.model,runtime.tools,runtime.rag,runtime.audit,runtime.repo,runtime.settings,memory_search=runtime.memory_search)
         return PlannerLoopOrchestrator(self.planner,runtime,self.memory,self.repo,self.settings,self.tool_repo,self.step_repo)
 
     @property
@@ -76,6 +76,9 @@ class PlannerLoopOrchestrator:
                     history=[{'role':r[0],'content':r[1]} for r in prepared.rows],state=state,
                     max_new_tasks=min(self.settings.planner_max_tasks_per_round,self.settings.planner_max_total_tasks-len(state.tasks)),
                     remaining_rounds=max(0,self.settings.planner_max_rounds-len(state.rounds)),draft_refs=drafts)
+                if hasattr(self.memory,'recall'):
+                    request=request.model_copy(update={'memory_observations':await self.memory.recall(context,'planner',prepared,
+                        {'phase':'review','round':len(state.rounds)})})
                 validated=await self.planner.decide(request,registry)
                 await self._validate_previews(context)
                 self._goals(validated.goals)

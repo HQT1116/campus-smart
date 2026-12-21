@@ -1,8 +1,10 @@
 # 前端工作台设计
 
-2026-12-17 三级记忆界面（待实现）：计划加入折叠MemoryPanel，查看情景/偏好、定位来源、主动编辑偏好与删除，并显示API错误。自动提取偏好无确认弹窗；聊天活动通过memory_status与memory_activity恢复，只显示状态，不默认展开长期正文。删除长期记录不等于删除聊天历史。见 [新方案](three-level-memory.md#9-管理-api活动与前端) 和 [计划](../superpowers/plans/2026-12-17-three-level-memory.md)。
+2026-12-21统一检索活动operation=retrieve已接入，显示“检索记忆”；兼容query_history的“查询对话记录”和read_source的“查看历史原文”。解码拒绝关键词/时间等过滤条件、原文、来源ID、评分、游标等额外字段。流式事件、历史与运行快照共用投影并按activity_id去重，恢复仅GET，不重放检索。Agent主动生成工具参数，无新增确认弹窗；用户仍可从长期记忆详情进入本人来源会话。见 [统一检索契约](unified-memory-retrieval.md)。
 
-2026-12-17 M2a已实现、默认关闭：Planner分批规划/复评/合并与有界重规划、子Agent统一结构化ReAct、可信结果/证据和跨批绑定；新增metadata v4、批次/步骤SSE与0006审计。旧显式/单目标与M1继续兼容。实际模块、接口投影、验证与限制见 [设计](planner-react-orchestration.md) 和 [实施记录](../implementation-planner-react.md)。代码默认关闭不等于本机未启用：本机数据库现为0006，用户当前配置已开启M2a并反馈简单试用可用；默认值、磁盘配置与验收范围见 [交接](../HANDOFF.md)。下一模块为三级记忆，见 [开发准备](three-level-memory.md)；跨会话记忆尚未实现。
+2026-12-17 三级记忆界面已实现：折叠MemoryPanel支持列表、详情、来源对话、偏好更正、删除和API错误。自动偏好无确认弹窗，允许为空；memory_status与memory_activity恢复安全活动，默认不展开正文。删除长期记录不等于删除聊天历史。见 [技术方案](three-level-memory.md#9-管理-api活动与前端) 和 [实施记录](../implementation-three-level-memory.md)。
+
+2026-12-17 M2a已实现、默认关闭：Planner分批规划/复评/合并与有界重规划、子Agent统一结构化ReAct、可信结果/证据和跨批绑定；新增metadata v4、批次/步骤SSE与0006审计。旧显式/单目标与M1继续兼容。实际模块、接口投影、验证与限制见 [设计](planner-react-orchestration.md) 和 [实施记录](../implementation-planner-react.md)。代码默认关闭不等于本机未启用：本机数据库已于2026-12-18升级至0007，用户当前配置已开启M2a并反馈简单试用可用；默认值、磁盘配置与验收范围见 [交接](../HANDOFF.md)。三级记忆已实现、默认关闭；源码和本机库均0007，见 [实施记录](../implementation-three-level-memory.md)。
 
 2026-12-16 多 Agent M1 已实现：一次 auto 请求，按规划/任务 SSE 与 metadata v3 展示任务状态、部分成功及安全错误，按 task_id 分组来源和工具。子文本完整校验后发布任务结果，父正文按计划顺序汇总；刷新/断流通过 GET 恢复，不重发 POST。真实预览经授权 API 恢复并分别确认。组件编译渲染与状态/确认交互测试通过，本轮未运行浏览器端到端。见 [技术设计](multi-agent-orchestration.md) 与 [实施记录](../implementation-multi-agent.md)。
 
@@ -23,3 +25,5 @@ Vue 3 工作台包含会话列表、聊天区、工具状态卡片、来源引�
 历史状态（2026-12-08）：当时只有会话列表、聊天区、模式选择和来源引用。工具状态卡片及业务页面已在阶段 4/5 补齐，以本文最新增量为准。
 
 聊天区按 SSE 事件增量更新；预约/账单 preview 以可核对卡片展示，只有用户点击确认才调用 confirm。聊天前创建会话并保存 conversation_id，每次发送携带 client_request_id。accepted 绑定后端消息与运行 ID，done 表示回答已持久化；断线后查询运行快照与历史，不自动重新发送生成请求。具体事件与恢复规则以 [聊天与记忆设计](chat-and-memory.md) 为准。
+
+2026-12-21画像增量：面板显示每五次摘要自动总结偏好，开放类别显示其key并可编辑/删除；安全活动profile显示“整理用户画像”。空画像可正常完成，不弹提取确认，详见 [画像设计](profile-memory-cadence.md)。

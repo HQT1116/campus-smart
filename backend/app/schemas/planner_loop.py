@@ -6,6 +6,7 @@ from app.schemas.intent import IntentId
 from app.schemas.agent_runtime import (RuntimeModel, GoalId, TaskId, EvidenceId, GoalSpec, TaskProposal,
     TaskAssignment, TaskReport, EvidenceRef)
 from app.schemas.orchestration import SafeError
+from app.schemas.memory import MemoryObservation
 
 Decision = Literal['continue','finalize','needs_clarification','awaiting_confirmation','unable_to_complete']
 GoalStatus = Literal['pending','satisfied','needs_clarification','awaiting_confirmation','unable_to_complete','condition_not_met']
@@ -209,12 +210,14 @@ class PlannerLoopRequest(RuntimeModel):
     max_new_tasks: int = Field(ge=0,le=4)
     remaining_rounds: int = Field(ge=0,le=3)
     draft_refs: dict[str,dict[str,str | float | int]] = Field(default_factory=dict)
+    memory_observations: list[MemoryObservation] = Field(default_factory=list,max_length=9)
 
 
 class CompositionRequest(RuntimeModel):
     message: str
     state: PlannerLoopMetadata
     decision: Decision
+    memory_observations: list[MemoryObservation] = Field(default_factory=list,max_length=9)
 
 
 class ValidatedDecision(RuntimeModel):

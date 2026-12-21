@@ -7,6 +7,7 @@ from app.models import business  # noqa: F401
 import app.models.knowledge  # Register the knowledge schema for migration comparison.
 import app.models.tools
 import app.models.agent_steps
+import app.models.memory
 
 config = context.config
 url = Settings().mysql_url

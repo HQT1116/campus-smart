@@ -1,10 +1,16 @@
 # 聊天与记忆模块技术设计
 
-2026-12-17 三级记忆方案更新（**待实现**）：[技术方案](three-level-memory.md) 和 [开发计划](../superpowers/plans/2026-12-17-three-level-memory.md) 已编写。新策略按单条 completed 消息 >=15 触发，严格最早5条由LLM摘要、提取偏好，私人索引与SQL提交后退出工作记忆；原始历史保留。Planner/专业Agent初始只见未压缩原文，长期情景/偏好必须主动搜索。下文12条/6000 token、默认会话摘要注入与完整配对是**现有legacy策略**，不是新策略；新策略的奇数消息、游标、缓存v2及兼容规则以新方案为准。
+2026-12-21画像后续规则替代下文原“摘要同时提取”：每用户跨会话五次成功摘要独立参考25条原文提取开放类别画像，失败不影响摘要，允许空与去重。源码新增0008迁移，见 [画像设计](profile-memory-cadence.md)。
 
-2026-12-17：跨会话情景/偏好尚未实现，见 [开发准备](three-level-memory.md)。下文120/150秒为默认总超时/租约，本机当前300/330秒。SSE基础表结合 [auto](specialist-agents-and-auto-chat.md)、[M1](multi-agent-orchestration.md) 与 [M2a](planner-react-orchestration.md#11-sse前端与兼容发布) 扩展读取；retrieval/tool事件也出现在相应auto路径。
+2026-12-21统一模型入口已实现，契约以 [统一记忆检索](unified-memory-retrieval.md) 为准：retrieve_memory支持semantic/keyword/time/hybrid/list及模型生成的改写、关键词、带时区时间、角色、范围、条数和字段投影。精确SQL模式覆盖本人保留的归档/未归档原文，有精确total与稳定分页；混合采用RRF，语义原文由有效情景展开，不等同于逐消息向量索引。结果区分完整/候选/片段/省略正文；全量汇总须核对同检索链的连续页面。初始只见工作记忆，无新HTTP/迁移；旧query_chat_history、conversation_start和语义search保持解析兼容。新配额MEMORY_RETRIEVAL_*及召回输出768见新设计。
 
-2026-12-17 M2a已实现、默认关闭：Planner分批规划/复评/合并与有界重规划、子Agent统一结构化ReAct、可信结果/证据和跨批绑定；新增metadata v4、批次/步骤SSE与0006审计。旧显式/单目标与M1继续兼容。实际模块、接口投影、验证与限制见 [设计](planner-react-orchestration.md) 和 [实施记录](../implementation-planner-react.md)。代码默认关闭不等于本机未启用：本机数据库现为0006，用户当前配置已开启M2a并反馈简单试用可用；默认值、磁盘配置与验收范围见 [交接](../HANDOFF.md)。下一模块为三级记忆，见 [开发准备](three-level-memory.md)；跨会话记忆尚未实现。
+2026-12-20 原文回查已实现：Planner/专业Agent默认仍只看工作记忆；主动搜索到情景后，可选择read_memory_source读取其归档来源5条原文。每次模型交付前重新SQL核验，来源删除/过期后撤销后续交付；回查不复活工作历史、不移动归档边界。按条分页与输出预算控制，过长单条标记content_truncated；“查看历史原文”活动仅投影状态/数量，不将原文写入SSE/运行元数据。详见 [来源回查方案](three-level-memory.md#64-情景来源原文回查2026-12-18-增量)。
+
+2026-12-17 三级记忆已实现，默认关闭：[技术方案](three-level-memory.md)、[计划](../superpowers/plans/2026-12-17-three-level-memory.md)、[实施记录](../implementation-three-level-memory.md)。新策略按单条completed消息>=15触发，严格最早5条由LLM摘要、可选提取偏好，私人索引与SQL提交后退出工作记忆；原始历史保留。偏好允许为空，相同值不重复写入。Planner/专业Agent初始仅见未压缩原文，长期情景/偏好须主动搜索。下文12条/6000 token、会话摘要注入和完整配对描述legacy_v1；新策略奇数消息、游标、缓存v2和关闭开关行为以新方案为准。源码和本机库均0007（2026-12-18备份迁移）；其他环境启动前先核对迁移。
+
+2026-12-17：跨会话情景/偏好已实现，见 [技术方案](three-level-memory.md)。下文120/150秒为默认总超时/租约，本机当前300/330秒。SSE基础表结合 [auto](specialist-agents-and-auto-chat.md)、[M1](multi-agent-orchestration.md) 与 [M2a](planner-react-orchestration.md#11-sse前端与兼容发布) 扩展读取；retrieval/tool事件也出现在相应auto路径。
+
+2026-12-17 M2a已实现、默认关闭：Planner分批规划/复评/合并与有界重规划、子Agent统一结构化ReAct、可信结果/证据和跨批绑定；新增metadata v4、批次/步骤SSE与0006审计。旧显式/单目标与M1继续兼容。实际模块、接口投影、验证与限制见 [设计](planner-react-orchestration.md) 和 [实施记录](../implementation-planner-react.md)。代码默认关闭不等于本机未启用：本机数据库已于2026-12-18升级至0007，用户当前配置已开启M2a并反馈简单试用可用；默认值、磁盘配置与验收范围见 [交接](../HANDOFF.md)。三级记忆已实现、默认关闭；源码和本机库均0007，见 [实施记录](../implementation-three-level-memory.md)。
 
 2026-12-16 多 Agent M1 已实现，默认关闭：Planner/子 Agent 前准备一次不可变记忆快照，子 Agent 独立渲染消息列表；一个父 run 由单协调者写 metadata v3，结束后刷新缓存。摘要保留失败、未执行与待确认限定；恢复保留成功任务，只中断未完成任务，不续跑。完整类型/事务/取消见 [技术设计](multi-agent-orchestration.md)，测试与限制见 [实施记录](../implementation-multi-agent.md)。
 
@@ -31,7 +37,7 @@
 - 处理重复提交、同一会话并发发送、模型超时、客户端断开和后端异常重启。
 - 前端保存后端生成的会话/消息 ID，展示增量文本，恢复最终消息状态。
 
-当前不实现跨会话向量记忆、用户画像自动学习、自动事件重放、回答编辑/分支或独立任务队列。RAG 与业务工具已按开头增量接入；精确业务状态保存在 SQL 草稿/预览中，预约与账单结果写入由独立确认流程控制。
+跨会话情景记忆与自动偏好学习已按 [三级记忆方案](three-level-memory.md) 实现，默认关闭，偏好允许为空且不需要用户确认。自动事件重放、回答编辑/分支和独立任务队列尚未实现。RAG 与业务工具已按开头增量接入；精确业务状态保存在 SQL 草稿/预览中，预约与账单结果写入由独立确认流程控制。
 
 ### 1.2 已有基础设施
 
@@ -276,14 +282,16 @@ MySQL 是唯一事实来源，不做 Redis/MySQL 双写事务。Redis 的上下�
 | 类型 | 内容 | 存储与本阶段状态 |
 | --- | --- | --- |
 | 完整历史 | 所有原始消息、失败状态与运行记录 | MySQL，本阶段实现 |
-| 工作记忆 | 当前会话最近完整轮次、会话摘要及其覆盖序号 | Redis 缓存、MySQL 可重建，本阶段实现 |
-| 会话滚动摘要 | 较早完整轮次的事实、当前目标、未解决问题 | MySQL 持久化、Redis 随上下文缓存，本阶段实现 |
-| 情景记忆 | 跨会话按语义找回的历史摘要 | 后续使用独立 Chroma 集合，不在本阶段跨会话注入 |
-| 用户画像 | 用户确认的偏好和常用实体 | 后续独立设计；不自动生成可执行 Skill |
+| 工作记忆 | three_level_v1 为未压缩原文；legacy_v1 为近期完整轮次和会话摘要 | Redis v2/v1 缓存、MySQL 可重建 |
+| 会话滚动摘要 | legacy_v1 较早完整轮次的事实、目标和未解决问题 | 仅旧策略注入；新策略不使用此摘要 |
+| 情景记忆 | 最早 5 条消息的 LLM 摘要，跨会话主动检索 | MySQL + 独立私人 Chroma，已实现，不默认注入 |
+| 用户画像 | 模型自动归纳的可选稳定偏好，可主动更正/删除 | 与情景共用私人索引；相同值不重复写入，不需要确认，不生成 Skill |
 
 当前会话摘要与跨会话情景记忆不能混用。新建会话默认不读取其他会话的对话、摘要或缓存；校园公共知识库也不能混入私人聊天 collection。
 
-### 7.2 Redis 键与缓存内容
+### 7.2 legacy_v1 Redis 键与缓存内容
+
+本节及 7.3–7.4 的配对、旧摘要和触发规则仅适用 legacy_v1。three_level_v1 使用 v2 键、允许奇数消息和首条 assistant，仅保留归档边界之后的原文；细节见 [三级记忆方案](three-level-memory.md#3-工作记忆缓存与路由)。
 
 键格式：`campus:{APP_ENV}:chat:v1:{user_id}:{conversation_id}:context`。使用 String 保存一个 JSON 快照，TTL 默认 1800 秒；校验成功后原子比较原快照再续期，损坏、过期版本或被并发替换的快照不续期。环境、用户和会话均参与键名。Redis DB 编号只用于组织数据，不替代权限检查。
 
@@ -321,9 +329,9 @@ MySQL 是唯一事实来源，不做 Redis/MySQL 双写事务。Redis 的上下�
 
 计数封装为可注入的 TokenCounter 适配器。首版使用 UTF-8 字节数加消息封装开销保守估算，并记录计数方法及是否估算；常见汉字通常占 3 字节，默认 4000 预算可能在约 1333 个汉字时触发，不能等同于供应商计费 token。模型专用 tokenizer 留作后续适配，不增加首版依赖。上游报告超长时不自动重发生成请求。
 
-### 7.4 滚动摘要
+### 7.4 legacy_v1 滚动摘要
 
-摘要不是简单“每到 15 条删掉前 5 条”。以完整轮次为单位处理，且不删除 MySQL 原文。首次默认在未摘要的 completed 消息达到 12 条，或历史达到 6000 token 时触发；至少保留最近 4 个完整轮次原文，只有更早的可用轮次才进入摘要。
+legacy_v1 以完整轮次为单位摘要，不删除 MySQL 原文。首次默认在未摘要的 completed 消息达到 12 条，或历史达到 6000 token 时触发；至少保留最近 4 个完整轮次原文，只有更早的可用轮次才进入摘要。three_level_v1 则严格在未压缩消息 >=15 时提取最早 5 条，不使用此旧规则。
 
 - 本阶段按需在下一次上下文构建时压缩；accepted 可先返回，摘要调用计入本轮总耗时。每轮至多一次摘要调用，单次超时 5 秒，输出最多 512 token，不自动重试。
 - 摘要候选从 MySQL 读取，不受 Redis 16 条缓存上限影响。按 summary_through_seq 之后的最早完整轮次选择前缀，最近 4 轮不参与；单批最多 32 条消息，旧摘要、摘要指令和候选合计不超过模型输入预算。无法放入一个完整轮次时跳过，剩余候选留待后续请求，不能把未处理轮次标为已摘要。
@@ -376,13 +384,14 @@ Redis 按实际认证方式填写：仅密码认证可省略用户名；无认�
 | 参数 | 默认值/规则 |
 | --- | --- |
 | MEMORY_TTL_SECONDS | 1800 |
-| MEMORY_MAX_MESSAGES | 16，完整轮次保留 |
-| MEMORY_RECENT_TURNS | 4，摘要保留的最近原文轮数 |
+| MEMORY_MAX_MESSAGES | 16；新策略按单条消息，旧策略按完整轮次保留 |
+| MEMORY_RECENT_TURNS | 4，仅 legacy_v1 摘要保留的最近原文轮数 |
 | CHAT_INPUT_TOKEN_BUDGET | 8192，受模型实际窗口约束 |
 | CHAT_OUTPUT_MAX_TOKENS | 2048 |
 | CHAT_SINGLE_INPUT_MAX_TOKENS | 4000，且最多 8000 字符 |
 | CHAT_TOKEN_RESERVE | 1024 |
-| MEMORY_SUMMARY_TRIGGER_TOKENS / MESSAGES | 6000 / 12，任一满足且有可压缩旧轮次 |
+| MEMORY_SUMMARY_TRIGGER_TOKENS / MESSAGES | 6000 / 12，仅 legacy_v1，任一满足且有可压缩旧轮次 |
+| MEMORY_COMPACTION_TRIGGER_MESSAGES / BATCH_MESSAGES | 15 / 5，仅 three_level_v1，当前 Schema 固定值，不能改成其他数字 |
 | MEMORY_SUMMARY_MAX_TOKENS / TIMEOUT_SECONDS | 512 / 5 |
 | CHAT_TOTAL_TIMEOUT_SECONDS / RUN_LEASE_SECONDS | 120 / 150 |
 | REDIS_CONNECT_TIMEOUT_SECONDS / SOCKET_TIMEOUT_SECONDS | 1 / 1 |

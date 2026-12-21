@@ -43,13 +43,34 @@ log = logging.getLogger(__name__)
 
 
 def create_app(settings=None, llm=None, cache=None, rag=None, intent_classifier=None, agent_registry=None, planner_model=None,
-               planner_loop_model=None, action_model=None):
+               planner_loop_model=None, action_model=None, memory_extraction=None,memory_embedding=None,memory_vector=None,memory_recall=None,memory_profile_extraction=None):
     settings = settings or Settings()
     database = Database(settings.mysql_url)
     repo = ChatRepository(database, settings)
     model = llm if llm is not None else (OpenAIModel(settings) if settings.model_configured else None)
     cache = cache if cache is not None else RedisMemoryStore(settings)
     memory = MemoryService(repo, cache, model, settings)
+    from app.repositories.memory import MemoryRepository
+    memory_repo=MemoryRepository(database,repo,settings)
+    repo.memory_repo=memory_repo
+    compaction=search=management=profiles=None
+    if settings.three_level_memory_enabled:
+        from app.adapters.embedding import OpenAIEmbedding
+        from app.adapters.private_memory import PrivateMemoryVectorStore
+        from app.adapters.memory_extraction import MemoryExtractionModel
+        from app.adapters.memory_recall import MemoryRecallModel
+        from app.services.memory_compaction import MemoryCompactionService
+        from app.services.memory_profiles import MemoryProfileService
+        from app.adapters.profile_extraction import ProfileExtractionModel
+        from app.services.memory_search import MemorySearchService,RecallController
+        memory_embedding=memory_embedding or OpenAIEmbedding(settings)
+        memory_vector=memory_vector or PrivateMemoryVectorStore(settings)
+        compaction=MemoryCompactionService(memory_repo,memory_extraction or MemoryExtractionModel(model,settings),memory_embedding,memory_vector,settings)
+        profiles=MemoryProfileService(memory_repo,memory_profile_extraction or ProfileExtractionModel(model,settings),memory_embedding,memory_vector,settings)
+        search=MemorySearchService(memory_repo,memory_embedding,memory_vector,settings)
+        memory.recall_controller=RecallController(memory_recall or MemoryRecallModel(model,settings),search,settings)
+        from app.services.memory_management import MemoryManagementService
+        management=MemoryManagementService(memory_repo,memory_embedding,memory_vector,settings)
     intent = IntentRoutingService(repo, intent_classifier if intent_classifier is not None else model, settings)
     knowledge_repo = None
     embedding = vector = lexical = reranker = None
@@ -73,12 +94,18 @@ def create_app(settings=None, llm=None, cache=None, rag=None, intent_classifier=
     workflow = BusinessWorkflowService(BusinessRepository(database, repo))
     executor = ToolExecutor(business, tool_repo, settings, workflow=workflow)
     agent = AgentService(model, executor, settings) if settings.agent_enabled else None
+    if agent: agent.memory=memory;agent.memory_consumer='tools_agent'
     registry = agent_registry if agent_registry is not None else AgentRegistry([
         GeneralAgent(memory, model, settings), KnowledgeAgent(memory, rag, model, settings),
         *[BusinessAgent(identity, memory, AgentService(model, executor, settings, specialist_policy(identity)), settings)
           for identity in ('venue_agent','billing_agent')]])
     dispatcher=SingleAgentDispatcher(registry,repo)
+    if agent_registry is None:
+        for identity in ('venue_agent','billing_agent'):
+            specialist=registry.get(identity)
+            specialist.agent.memory=memory;specialist.agent.memory_consumer=identity
     planner=PlannerService(planner_model if planner_model is not None else model,settings)
+    planner.memory=memory
     orchestrator=MultiAgentOrchestrator(planner,dispatcher.executor,memory,repo,settings,tool_repo)
     from app.adapters.agent_runtime import StructuredAgentModel
     from app.repositories.agent_steps import AgentStepRepository
@@ -87,11 +114,13 @@ def create_app(settings=None, llm=None, cache=None, rag=None, intent_classifier=
     from app.services.planner_loop_orchestration import PlannerLoopOrchestrator
     structured=StructuredAgentModel(model)
     step_repo=AgentStepRepository(database,repo)
-    runtime=ReActRuntime(action_model or structured,executor,rag,step_repo,repo,settings)
-    loop=PlannerLoopOrchestrator(PlannerLoopService(planner_loop_model or structured,settings),runtime,
+    runtime=ReActRuntime(action_model or structured,executor,rag,step_repo,repo,settings,memory_search=search)
+    loop_planner=PlannerLoopService(planner_loop_model or structured,settings)
+    loop_planner.memory=memory
+    loop=PlannerLoopOrchestrator(loop_planner,runtime,
         memory,repo,settings,tool_repo,step_repo)
     chat = ChatService(repo, memory, model, settings, rag, agent, intent=intent,
-                       dispatcher=dispatcher,orchestrator=orchestrator,planner_loop=loop)
+                       dispatcher=dispatcher,orchestrator=orchestrator,planner_loop=loop,compaction=compaction,profiles=profiles)
 
     async def recover_once():
         try:
@@ -130,6 +159,8 @@ def create_app(settings=None, llm=None, cache=None, rag=None, intent_classifier=
                 await embedding.close()
             if vector:
                 await vector.close()
+            if memory_embedding and hasattr(memory_embedding,'close'): await memory_embedding.close()
+            if memory_vector and hasattr(memory_vector,'close'): await memory_vector.close()
             if lexical:
                 await lexical.close()
             if reranker:
@@ -145,6 +176,9 @@ def create_app(settings=None, llm=None, cache=None, rag=None, intent_classifier=
     app.state.business, app.state.workflow = business, workflow
     app.state.tool_executor = executor
     app.state.step_repo = step_repo
+    app.state.memory_repo,app.state.memory_compaction=memory_repo,compaction
+    app.state.memory_management=management
+    app.state.memory_profiles=profiles
 
     @app.middleware("http")
     async def request_identity(request: Request, call_next):
@@ -184,6 +218,8 @@ def create_app(settings=None, llm=None, cache=None, rag=None, intent_classifier=
     app.include_router(demo_router)
     app.include_router(knowledge_router)
     app.include_router(intent_router)
+    from app.api.memories import router as memories_router
+    app.include_router(memories_router)
     return app
 
 

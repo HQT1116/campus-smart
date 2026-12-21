@@ -1,8 +1,14 @@
 # 校园智能服务平台
 
-**下一模块：三级记忆。** [技术方案](docs/design/three-level-memory.md) 与 [开发计划](docs/superpowers/plans/2026-12-17-three-level-memory.md) 已编写：15条触发、严格压缩最早5条，模型自动偏好，Planner/专业Agent主动检索长期记忆；代码尚未实现。当前仍是会话摘要/缓存，先读 [开发交接](docs/HANDOFF.md)。
+2026-12-21同日画像增量：每用户跨会话累计五次成功情景摘要后独立提取画像，支持六类以外的稳定偏好，空结果和同值去重继续保留。见 [画像设计](docs/design/profile-memory-cadence.md) 和 [实施记录](docs/implementation-three-level-memory.md)。源码head现为0008_profile_memory；本机库本轮未迁移，加载新代码前先备份再upgrade head。没有新增必填env字段。下方0007/无需迁移均为此前阶段记录，MCP仍为下一模块。
 
-2026-12-17 已实现 [Planner闭环与结构化ReAct（M2a）](docs/design/planner-react-orchestration.md)：规划、分批并行、批后复评、跨批绑定、有界重规划和最终合并。四类子Agent采用tool/retrieve/finish结构化协议，新增metadata v4与0006步骤审计；默认PLANNER_LOOP_ENABLED=false。验证和启用步骤见 [实施记录](docs/implementation-planner-react.md)。本机开发库已按用户授权备份并迁移至0006，用户当前配置已开启M2a、超时/租约300/330秒，并反馈简单试用可用。本轮文档核查未改运行环境，进程配置及正式验收范围见交接。其他环境部署前仍须先迁移。
+2026-12-21当前记忆阶段已收尾，用户决定保持现有能力，下一会话推进MCP工具。先读 [交接](docs/HANDOFF.md)、[文档/代码核查](docs/audit-memory-handoff-2026-12-21.md) 和 [MCP准备计划](docs/superpowers/plans/2026-12-21-mcp-tools-next-session.md)。MCP设计/代码尚未开始，现有应用内工具不等于MCP服务；记忆质量与规模优化暂缓。
+
+2026-12-21记忆检索已统一为模型主动调用retrieve_memory：选择semantic/keyword/time/hybrid/list，生成改写、关键词、时间范围、角色、会话范围、条数和返回字段；有界结果提供分页、数量和覆盖提示。关键词/时间/list可批量读取本人保留的SQL原文；语义原文来自命中情景的来源消息。默认每页10条、最多50条，MEMORY_RETRIEVAL_*均有默认值；召回决策输出默认调到768。无需新迁移，加载新后端代码后生效；本轮未修改真实.env、重启或调用付费模型。见 [统一检索设计](docs/design/unified-memory-retrieval.md) 和 [实施记录](docs/implementation-three-level-memory.md#2026-12-21-统一记忆检索工具)。
+
+**三级记忆已实现，代码默认关闭。** 单条completed消息达到15条时，严格归档最早5条；偏好允许为空，相同值不重复写入。Planner与专业Agent初始仅见工作原文，长期情景/偏好主动检索。见 [方案](docs/design/three-level-memory.md)、[实施记录](docs/implementation-three-level-memory.md) 和 [交接](docs/HANDOFF.md)。源码head0007，本机库2026-12-18已备份迁移至0007、用户后续已自行开启；本次未重新读取配置或修改运行环境。新环境先迁移并配置开关，已有进程须加载新代码后生效。
+
+2026-12-17已实现 [Planner闭环与结构化ReAct（M2a）](docs/design/planner-react-orchestration.md)：规划、分批并行、批后复评、跨批绑定、有界重规划和最终合并。专业动作含业务tool、公共RAG retrieve、finish及后续私人记忆动作，metadata v4与0006步骤审计；默认PLANNER_LOOP_ENABLED=false。验证见 [实施记录](docs/implementation-planner-react.md)。本机库先于2026-12-17迁移到0006，后于12-18备份升级0007；此前用户已开启M2a并简单试用，配置快照和验收范围见交接，本次未改运行环境。其他环境启动前仍须核对迁移。
 
 本项目是校园智能服务平台，采用 FastAPI 后端与 Vue 3 前端。已实现聊天与记忆、文本/PDF 导入、混合检索/重排及带来源问答，见 [RAG 实施记录](docs/implementation-rag.md)。“校园服务”支持受控查询、多轮预约/账单预览和用户按钮幂等确认，见 [业务说明](docs/implementation-business.md)。阶段 6 默认 Docker 交付已通过构建、空卷迁移、全栈核心流程、真实 MySQL/Redis 测试及重启恢复，见 [交付记录](docs/implementation-delivery.md)。2026-12-15 真实在线功能验收已通过 9 组场景、15 次聊天响应，覆盖在线改写、混合检索/本地重排、function calling、多轮预览/确认和重启后实时检索。期间修复最终回复内部工具标记泄漏，充值后完整复验通过，见 [在线验收记录](docs/implementation-online.md)。可选本地 RAG 容器与正式质量测评仍单列。
 
@@ -10,7 +16,7 @@
 
 [专业 Agent 与单意图自动聊天](docs/design/specialist-agents-and-auto-chat.md) 已实现：自动模式先分类，单意图交给通用、资料、场馆或账单 Agent，多意图在新开关关闭时提示拆分，开启MULTI_AGENT_ENABLED后，按PLANNER_LOOP_ENABLED选择M1或M2a。工作台新增“自动”，默认仍为普通对话；旧 chat/knowledge/tools 兼容。见 [实施计划](docs/superpowers/plans/2026-12-16-specialist-agents-auto.md) 和 [实施记录](docs/implementation-specialist-agents-auto.md)。
 
-[多 Agent M1](docs/design/multi-agent-orchestration.md) 已实现：一次核心 Planner 分配独立任务，服务端默认并发 2，部分失败保留成功结果，前端按事项恢复来源、工具和预览。默认 MULTI_AGENT_ENABLED=false；启动新代码前须应用 Alembic head（含0006_agent_steps）。开发库现已升级至0006，用户当前配置已开启M2a，启用步骤及验证边界见 [实施记录](docs/implementation-multi-agent.md)。M2a闭环与跨批依赖已实现，默认关闭；M2b同批复杂DAG/同域多预览后置。
+[多 Agent M1](docs/design/multi-agent-orchestration.md) 已实现：一次核心 Planner 分配独立任务，服务端默认并发 2，部分失败保留成功结果，前端按事项恢复来源、工具和预览。默认 MULTI_AGENT_ENABLED=false；启动新代码前须应用Alembic head（现为0007_three_level_memory）。开发库现已升级至0007，用户当前配置已开启M2a，启用步骤及验证边界见 [实施记录](docs/implementation-multi-agent.md)。M2a闭环与跨批依赖已实现，默认关闭；M2b同批复杂DAG/同域多预览后置。
 
 ## 目录结构
 
