@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { ToolActivity } from '../services/api'
 defineProps<{ calls:ToolActivity[] }>()
-const names:Record<ToolActivity['tool_name'],string>={list_venues:'查询场馆',check_availability:'查询空闲时间',list_bills:'查询我的账单',list_reservations:'查询我的预约',preview_reservation:'准备预约预览',preview_bill:'准备账单预览',unregistered:'未开放的工具'}
+const names:Record<ToolActivity['tool_name'],string>={list_venues:'查询场馆',check_availability:'查询空闲时间',list_bills:'查询我的账单',list_reservations:'查询我的预约',preview_reservation:'准备预约预览',preview_bill:'准备账单预览',search_papers:'检索论文',get_paper:'读取论文摘要',unregistered:'未开放的工具'}
 const statuses:Record<ToolActivity['status'],string>={running:'处理中…',succeeded:'已完成',failed:'失败',blocked:'已拦截',interrupted:'已中断'}
 </script>
 

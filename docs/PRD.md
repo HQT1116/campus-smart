@@ -1,8 +1,10 @@
 # 校园智能服务平台 PRD
 
-2026-12-21用户追加画像规则已纳入本轮实现：同一用户跨会话每累计五次成功情景摘要，独立参考25条原文提取画像。偏好类别开放、允许空结果、相同值不重复写入；仍由模型自动总结，不询问用户。见 [画像设计](design/profile-memory-cadence.md)。源码head为0008_profile_memory，现有库本轮未迁移；MCP仍为后续模块。
+**2026-12-21 MCP实现增量：四领域Server（场馆、账单、知识库、论文）、应用内ToolGateway和第五个academic_agent已接入，默认关闭。** 学术首版仅检索、摘要阅读和摘要对比，单目标auto/M1/M2a、路由v2/metadata v5、前端来源与恢复已实现；旧协议保持严格。见 [实施记录](implementation-mcp.md)、[MCP设计](design/mcp-tools.md)、[学术设计](design/academic-agent.md) 和 [总计划](superpowers/plans/2026-12-21-mcp-tools.md)。后文旧范围按历史阶段阅读。
 
-2026-12-21阶段收尾：用户决定记忆保持当前实现，下一会话推进MCP工具；MCP范围/方案/代码尚未开始。当前内部工具不等于MCP服务，传输/身份/首批工具须在后续技术设计中明确；记忆质量和规模优化暂缓，不作为MCP前置任务。见 [交接](HANDOFF.md)、[收尾核查](audit-memory-handoff-2026-12-21.md) 和 [下一会话准备](superpowers/plans/2026-12-21-mcp-tools-next-session.md)。
+2026-12-21用户追加画像规则已纳入本轮实现：同一用户跨会话每累计五次成功情景摘要，独立参考25条原文提取画像。偏好类别开放、允许空结果、相同值不重复写入；仍由模型自动总结，不询问用户。见 [画像设计](design/profile-memory-cadence.md)。源码head为0008_profile_memory，现有库本轮未迁移；MCP已在后续增量实现。
+
+2026-12-21此前记忆阶段收尾：用户决定保持当前实现，记忆质量和规模优化暂缓，不作为MCP前置任务。原MCP准备已由本轮技术设计和开发计划接续；当时内部工具尚未MCP化；当前范围见开头增量。见 [交接](HANDOFF.md)、[收尾核查](audit-memory-handoff-2026-12-21.md) 和 [准备历史](superpowers/plans/2026-12-21-mcp-tools-next-session.md)。
 
 **三级记忆已实现，默认关闭。** 未压缩completed消息达到或超过15条，严格取最早5条，经LLM摘要、私人向量索引核验和最终SQL提交后退出工作记忆，MySQL原始历史保留。偏好由模型自动总结，无需询问；允许为空，与已有画像一致时不重复写入、创建版本或向量化。Planner/四专业Agent初始只见未压缩原文，情景和偏好必须主动检索。见 [技术方案](design/three-level-memory.md)、[开发计划](superpowers/plans/2026-12-17-three-level-memory.md) 和 [实施记录](implementation-three-level-memory.md)。历史不得授予权限、代替实时查询或明确确认；私人记忆与公共RAG隔离。
 
@@ -10,11 +12,11 @@
 
 ## 产品目标
 
-为学生提供统一的智能客服入口，支持校园资料问答、场馆查询与模拟预约、账单查询与模拟创建。后端使用 FastAPI，前端使用 Vue 3；Agent 负责理解请求，RAG 提供有来源的校园资料答案，业务工具负责受控的模拟操作。
+为学生提供统一的智能客服入口，支持校园资料问答、场馆查询与模拟预约、账单查询与模拟创建；本轮已加入可选论文检索和摘要辅助阅读。后端使用FastAPI，前端使用Vue 3；Agent理解请求，RAG/论文工具提供有来源的资料，业务工具执行受控模拟操作。
 
 ## MVP 范围
 
-首版完成演示用户的对话、RAG 问答、多轮记忆、场馆可用性查询和模拟预约、账单查询和模拟创建。写操作必须先预览，再由用户明确确认；会话、消息、工具调用和业务结果可追踪。真实统一认证、真实校园系统、真实 arXiv、独立 MCP 和高并发优化属于后续能力。首版之后已增量实现多Agent M1；Planner闭环与统一ReAct（M2a）已实现，默认关闭。
+首版完成演示用户的对话、RAG问答、多轮记忆、场馆查询和模拟预约、账单查询和模拟创建。写操作先预览、用户明确确认，过程可追踪。首版后已实现M1/M2a及三级记忆，代码默认关闭；四领域MCP和arXiv摘要检索已实现，默认关闭，真实上游/模型质量待验。正式认证、真实校园系统和高并发优化仍后置。
 
 ## 实现状态
 
@@ -26,7 +28,7 @@
 - 阶段 6 主线：默认镜像构建、RAG/Embedding/Agent 配置与数据卷、空卷迁移及全栈运行、nginx SSE、业务确认和重建恢复验收通过；专用真实 MySQL/Redis 两项自动化通过。可选 PDF/本地重排镜像和另一台实体机器验收单列；真实在线增量见 [在线记录](implementation-online.md)，交付边界见 [交付记录](implementation-delivery.md) 与 [运行手册](deployment.md)。
 - 阶段 4：已接入受控查询、权限、Schema、审计、预算和前端恢复；真实供应商查询/预览 function calling 及最终回复修复后的在线复验通过，确认由独立用户 HTTP 操作授权，见 [工具记录](implementation-tools.md) 和 [在线记录](implementation-online.md)。
 - RAG：3A/3B/3C 已实现与回归；真实文本/扫描 PDF、本地重排已有记录，2026-12-15 真实在线改写、混合检索/重排引用回答、重启后的实时检索无降级通过。正式质量测评与优化后置，见 [RAG 记录](implementation-rag.md) 与 [在线记录](implementation-online.md)。
-- 未开始：arXiv 检索和真实统一认证。多 Agent M1 已实现并通过自动化，默认关闭；M2a跨批依赖已实现；M2b同批任意DAG与同域多笔预览继续后置。
+- 已实现、默认关闭：arXiv 元数据/摘要检索与学术Agent；真实统一认证未实现。多 Agent M1 已实现并通过自动化，默认关闭；M2a跨批依赖已实现；M2b同批任意DAG与同域多笔预览继续后置。
 
 2026-12-16 意图识别与自动路由：已按用户确认方案实现独立决策接口，单意图返回一个目标 Agent，多意图返回多个目标 Agent，不确定时返回澄清。定向测试和真实模型 7 个功能场景通过，完整验证记录见 [路由实施记录](implementation-intent-routing.md)。四专业 Agent 与可选 auto 已接入，多 Agent M1 见下文，默认关闭。具体契约见 [路由设计](design/intent-routing.md)。
 
@@ -37,6 +39,7 @@
 1. 用户询问体育馆预约规则，系统从知识库检索并返回答案和来源。
 2. 用户请求预约场馆，系统追问缺失的场馆、时间等槽位，生成预览，确认后创建预约。
 3. 用户请求创建账单，系统展示金额和截止时间预览，确认后生成幂等的模拟账单。
+4. 学术开关启用后：用户检索某主题论文，学术Agent返回真实论文与版本来源，依据摘要解释或对比；摘要缺失信息明确说明。
 
 ## 功能需求
 
@@ -56,6 +59,16 @@
 - 缺日期等业务槽位交由对应 Agent 追问并合并既有 SQL 草稿。auto 可以生成业务预览，不能通过文字确认创建预约/账单。
 - SSE 与历史/快照恢复所选能力、执行状态、来源及预览引用。分类故障、目标不可用和执行失败返回结构化错误，不默默改派通用聊天。
 - 该单目标阶段只执行一个目标；多 Agent 任务拆分、并发、部分失败和汇总已在后续 M1 实现。单意图详细状态与接口以 [技术设计](design/specialist-agents-and-auto-chat.md) 为准。
+
+### MCP与学术增量（已实现，默认关闭）
+
+- 按venue/billing/knowledge/academic提供四个独立MCP Server入口，使用Streamable HTTP；平台通过应用内ToolGateway及MCP Client调用。源码CLI已提供，安装/配置与四进程启动见实施记录；现有Compose未加入四Server。
+- 首批工具共九项：原六项业务工具、knowledge_search、search_papers、get_paper。网关管理准入/角色任务白名单/预算/审计，Server最终校验身份、资源归属与领域规则，缓存按领域管理。
+- 服务端可信票据隔离每次调用，不接受模型声明user_id；远端发现不自动授权。预览无自动重试，业务最终结果仍由独立HTTP按钮确认和幂等创建。
+- 新academic意图映射academic_agent，仅使用论文两工具，首版arXiv检索/摘要阅读/摘要比较；不下载解析PDF、不建论文向量库。保持chat/knowledge/tools/auto四模式，学术由auto进入。
+- 五类路由用schema_version=2，新auto学术能力用metadata v5及论文来源，原v1–v4严格兼容。M1最多4任务、五目标needs_split；M2a最多5目标跨批推进，保持每批4/总8/并发2等原预算。
+- 新增academic_result及v5论文证据投影，来源持久化恢复；GET不重放检索。权限/参数/上游故障、缓存限流、预算取消、预览响应丢失和旧历史恢复均为验收项。
+- 详细字段、时限、配置及执行顺序见 [MCP设计](design/mcp-tools.md)、[学术设计](design/academic-agent.md) 与 [计划](superpowers/plans/2026-12-21-mcp-tools.md)。
 
 ## API v1
 
@@ -79,7 +92,7 @@
 
 部分成功使用父 run completed / aggregate_status partial_success，保留成功答复、资料来源和真实预览；失败事项有明确安全提示。所有子任务失败或规划协议无效是错误，不能当作成功。业务结果仍由用户逐项按钮确认，聊天不可批量确认。前端与历史须恢复每个子任务状态、来源、工具和已保存预览。
 
-已新增默认关闭的 MULTI_AGENT_ENABLED、metadata v3、规划/任务 SSE 与审计 task_id，M1迁移为0005_tool_task_id，当前代码head为0007_three_level_memory。本机开发库已在备份后升级至0007（2026-12-18）；用户当前配置已开启M2a并反馈简单试用可用，正式验收范围见交接。旧 metadata v1/v2 保留兼容。自动化已完成；开启新行为须先迁移运行库、部署前后端并设置开关。验证边界见 [实施记录](implementation-multi-agent.md)。
+已新增默认关闭的 MULTI_AGENT_ENABLED、metadata v3、规划/任务 SSE 与审计 task_id，M1迁移为 0005_tool_task_id，当前源码 head 为 0008_profile_memory。本次检查发现现有开发库仍为 0007_three_level_memory，启动新代码前须备份并迁移；不能把历史阶段的 0007 迁移记录当作当前数据库状态。用户当前配置已开启M2a并反馈简单试用可用，正式验收范围见交接。旧 metadata v1–v4 保留兼容，v5 为当前增量协议。自动化已完成；开启新行为须先迁移运行库、部署前后端并设置开关。验证边界见 [实施记录](implementation-multi-agent.md)。
 
 ### Planner闭环与统一ReAct（M2a）
 
@@ -138,7 +151,7 @@ M1多目标auto还包括planning_start、plan_result、task_start、task_retriev
 ## 数据与非功能要求
 
 - MySQL 使用本机已安装的服务，保存会话、消息、聊天运行、会话摘要、知识库文档/版本/片段、业务草稿/预览/结果和审计。当前保存演示 user_id 归属，没有 User 表或正式认证。
-- Redis 复用已有可达实例，通过 REDIS_URL 配置；当前工作区使用已有 Docker Redis。新策略仅缓存未压缩completed原文，legacy仍缓存近期消息和摘要，可从MySQL重建；限流、异步任务状态尚未实现。整套 Docker Compose 是可选替代方式。
+- Redis 复用已有可达实例，通过 REDIS_URL 配置；当前工作区使用已有 Docker Redis。新策略仅缓存未压缩completed原文，legacy仍缓存近期消息和摘要，可从MySQL重建；论文上游共享限流已实现，后台任务队列尚未实现。整套 Docker Compose 是可选替代方式。
 - Chroma 保存可重建的知识库向量索引及过滤元数据，片段事实正文和发布状态以 MySQL 为准；私人情景/偏好采用独立目录/集合，SQL记录为权限和生命周期事实源。开发阶段使用本地持久化目录。
 - 私人资源进行 user_id 级权限检查；写操作幂等、可审计。
 - 普通问答目标 P95 小于 8 秒（受模型服务影响），目前未做统计验收；功能小样本耗时不能视为 P95 达标。工具错误返回结构化信息。
@@ -149,4 +162,4 @@ RAG 答案含来源；多轮预约保留槽位；未确认不产生写入；重�
 
 ## 后续规划
 
-独立路由、四专业Agent、单意图auto和多Agent M1均已实现，相关新功能默认关闭。M2a现已实现：Planner首规/批后评估/最终合并/有界重规划，子Agent统一ReAct，以类型字段交换动作、观测、结果和证据；设计、实施计划与代码记录已同步。M2b同批复杂DAG/同域多笔预览、三路融合、复杂动态Orchestrator、MCP、真实arXiv、统一认证、异步任务和独立Chroma服务继续后置。正式认证必须先于公开部署，正式质量测评与优化继续后置。
+独立路由、四专业Agent、单意图auto、M1/M2a和记忆均已实现，默认配置与本机状态分开记录。当前推进四领域MCP与arXiv摘要学术能力，代码已实现，自动化与启用边界见实施记录。M2b、三路融合、复杂动态Orchestrator、统一认证、异步任务、论文全文和独立Chroma服务继续后置；正式认证先于公开部署，正式质量测评与优化单列。

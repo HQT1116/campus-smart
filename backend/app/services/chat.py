@@ -14,6 +14,17 @@ from app.services.agents.answer import answer_events
 log = logging.getLogger(__name__)
 
 
+def stored_metadata(value):
+    if not value or not value.get('routing') or value['routing'].get('schema_version')!=2: return value
+    if 'execution_kind' in value: return value
+    from app.schemas.chat_metadata_v5 import SingleMetadata,wrap_loop,wrap_parallel
+    if value.get('strategy')=='planner_loop': return wrap_loop(value)
+    if 'orchestration' in value: return wrap_parallel(value)
+    return SingleMetadata(routing=value['routing'],state=dict(agent_id=value['execution']['agent_id'],
+        answer_status=value['answer_status'],execution=value['execution'],knowledge=value.get('knowledge'),
+        academic=value.get('academic'),preview_ids=value['preview_ids'])).model_dump()
+
+
 class ChatService:
     def __init__(self, repo, memory, model, settings, rag=None, agent=None, *, intent=None, dispatcher=None, orchestrator=None, planner_loop=None, compaction=None,profiles=None):
         self.repo, self.memory, self.model, self.settings = repo, memory, model, settings
@@ -40,8 +51,12 @@ class ChatService:
 
     @staticmethod
     def _done(ids, usage, metadata):
+        metadata=stored_metadata(metadata)
         result = {"message_id":ids["assistant_message_id"], "status":"completed", "usage":usage}
-        if metadata and metadata.get('schema_version')==4:
+        if metadata and metadata.get('schema_version')==5:
+            from app.schemas.planner_public import public_metadata
+            result.update(metadata_schema_version=5,metadata=public_metadata(metadata))
+        elif metadata and metadata.get('schema_version')==4:
             from app.schemas.planner_public import public_metadata
             result.update(metadata_schema_version=4,metadata=public_metadata(metadata))
         elif metadata and metadata.get('schema_version')==3:
@@ -75,6 +90,7 @@ class ChatService:
                 log.info('memory_maintenance_deferred run_id=%s error_type=%s',context.run_id,type(exc).__name__)
 
     async def _failure(self, user, ids, text, status, code, message, metadata=None, execution_elapsed_ms=None):
+        metadata=stored_metadata(metadata)
         # A connection failure during COMMIT can be ambiguous: inspect first.
         async with asyncio.timeout(5):
             snapshot = await self.repo.snapshot(user, ids["run_id"])
@@ -121,7 +137,7 @@ class ChatService:
             async with asyncio.timeout(self.settings.chat_total_timeout_seconds):
                 await self.repo.start(user, cid, rid)
                 mode = ids.get('answer_mode', 'chat')
-                if self.settings.three_level_memory_enabled or (mode=='auto' and self.settings.planner_loop_enabled):
+                if self.settings.mcp_enabled or self.settings.three_level_memory_enabled or (mode=='auto' and self.settings.planner_loop_enabled):
                     from app.services.run_budget import current_budget,RunBudgetState
                     multi_budget=mode=='auto' and self.settings.multi_agent_enabled
                     budget_token=current_budget.set(RunBudgetState(self.settings.orchestration_max_llm_calls if multi_budget else 12,
@@ -139,8 +155,11 @@ class ChatService:
                 if mode == 'auto':
                     metadata = AutoMessageMetadata().model_dump()
                     route = await self.intent.route(user, cid, text)
-                    metadata['routing'] = RoutingSummary.from_route(route).model_dump()
-                    await self.repo.save_metadata(user, cid, rid, metadata)
+                    Summary,Execution,Modes=RoutingSummary,ExecutionSummary,EFFECTIVE_MODES
+                    if route.schema_version==2:
+                        from app.schemas.agent_v5 import RoutingSummary as Summary,ExecutionSummary as Execution,EFFECTIVE_MODES as Modes
+                    metadata['routing'] = Summary.from_route(route).model_dump()
+                    await self.repo.save_metadata(user, cid, rid, stored_metadata(metadata))
                     await queue.put(('routing_result', {'routing':metadata['routing']}))
                     if route.route_type=='multi_agent' and self.settings.multi_agent_enabled:
                         selected=self.planner_loop if self.settings.planner_loop_enabled else self.orchestrator
@@ -156,7 +175,7 @@ class ChatService:
                                     await queue.put((event.type,event.payload))
                         finally:
                             await source.aclose()
-                        metadata=multi.metadata.model_dump()
+                        metadata=stored_metadata(multi.metadata.model_dump())
                         persisting=True
                         await self.repo.finish(user,cid,rid,partial,'completed',usage=None,model=model,metadata=metadata)
                         terminal='completed'
@@ -166,8 +185,8 @@ class ChatService:
                         return
                     if route.route_type == 'single_agent':
                         agent_id = route.target_agents[0]
-                        effective = EFFECTIVE_MODES[agent_id]
-                        metadata['execution'] = ExecutionSummary(agent_id=agent_id, effective_mode=effective).model_dump()
+                        effective = Modes[agent_id]
+                        metadata['execution'] = Execution(agent_id=agent_id, effective_mode=effective).model_dump()
                         if effective == 'knowledge' and self.rag is None:
                             raise AppError('RAG_NOT_CONFIGURED', '校园资料服务尚未配置。', 503)
                         if effective == 'tools' and not self.settings.agent_enabled:
@@ -177,11 +196,11 @@ class ChatService:
                         await self.repo.assert_live(user, cid, rid)
                         execution_started = monotonic()
                         metadata['execution']['status'] = 'running'
-                        await self.repo.save_metadata(user, cid, rid, metadata)
+                        await self.repo.save_metadata(user, cid, rid, stored_metadata(metadata))
                         await queue.put(('agent_start', {'execution':metadata['execution'].copy()}))
                         source = self.dispatcher.stream(context, route)
                     else:
-                        metadata['execution'] = ExecutionSummary(status='skipped', elapsed_ms=0).model_dump()
+                        metadata['execution'] = Execution(status='skipped', elapsed_ms=0).model_dump()
                         metadata['answer_status'] = 'needs_split' if route.route_type == 'multi_agent' else 'needs_clarification'
                         source = self._prompt('这个问题包含多个事项。当前自动模式一次处理一个事项，请拆分后分别发送。'
                             if route.route_type == 'multi_agent' else route.clarification_question)
@@ -219,11 +238,15 @@ class ChatService:
                                 metadata['knowledge'] = knowledge
                             else:
                                 metadata = knowledge
-                            await self.repo.save_metadata(user, cid, rid, metadata)
+                            await self.repo.save_metadata(user, cid, rid, stored_metadata(metadata))
                             payload = event.model_dump(exclude={'kind','needs_clarification'})
                             if event.needs_clarification:
                                 payload['needs_clarification'] = True
                             await queue.put(('retrieval_result',payload))
+                        elif event.kind=='academic_result':
+                            metadata['academic']=event.academic.model_dump()
+                            await self.repo.save_metadata(user,cid,rid,stored_metadata(metadata))
+                            await queue.put(('academic_result',{'academic':event.academic.model_dump()}))
                         elif event.kind in ('tool_start','tool_result'):
                             await queue.put((event.kind, event.activity.model_dump()))
                         else:
@@ -242,7 +265,9 @@ class ChatService:
                     if metadata.get('knowledge'):
                         metadata['knowledge'].update(answer_status='answered' if result.answer_status == 'answered' else 'insufficient_evidence',
                             cited_source_ids=result.cited_source_ids)
-                    metadata = AutoMessageMetadata.model_validate(metadata).model_dump()
+                    if metadata.get('academic') and result:
+                        metadata['academic']['cited_source_ids']=result.cited_source_ids
+                    metadata = stored_metadata(metadata) if route.schema_version==2 else AutoMessageMetadata.model_validate(metadata).model_dump()
                 elif metadata:
                     metadata.update(answer_status='answered' if result.answer_status == 'answered' else 'insufficient_evidence',
                                     cited_source_ids=result.cited_source_ids)

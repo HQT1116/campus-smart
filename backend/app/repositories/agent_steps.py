@@ -5,6 +5,7 @@ from app.core.errors import AppError
 from app.models.chat import Message, ChatRun
 from app.models.agent_steps import AgentStep
 from app.schemas.planner_loop import StepSnapshot
+from app.schemas.run_state import authorization_state,authorize_v5_action
 
 
 def view(row):
@@ -19,7 +20,8 @@ class AgentStepRepository:
         async with self.db.session() as session, session.begin():
             _,run,_=await self.chat._live(session,context.user_id,context.conversation_id,context.run_id)
             message=await session.get(Message,run.assistant_message_id)
-            metadata=message.message_metadata or {}
+            authorize_v5_action(message.message_metadata or {},task_id,summary['kind'],summary['name'],internal_step=True)
+            metadata=authorization_state(message.message_metadata or {})
             if metadata.get('schema_version')!=4 or not any(t['assignment']['task_id']==task_id and t['status']=='running' for t in metadata['tasks']):
                 raise AppError('AGENT_STEP_INVALID','步骤任务归属无效。',409)
             row=AgentStep(id=str(uuid4()),run_id=context.run_id,conversation_id=context.conversation_id,

@@ -54,6 +54,7 @@ class PrivateMemoryVectorStore:
         if not records: return
         if len({r['owner_key'] for r in records})!=1: raise AppError('MEMORY_INDEX_INCONSISTENT','私人记忆归属无效。',503)
         metas=[{k:r[k] for k in ('owner_key','kind','record_version','content_hash')}|
+            {'source_conversation_id':r.get('source_conversation_id') or ''}|
             {'embedding_profile':self.settings.embedding_profile} for r in records]
         await self._call(lambda:self._collection(True).upsert(ids=[r['id'] for r in records],embeddings=vectors,
             metadatas=metas,documents=[r['text'] for r in records]))
@@ -66,16 +67,19 @@ class PrivateMemoryVectorStore:
             by_id={i:(v,m,d) for i,v,m,d in zip(raw['ids'],raw['embeddings'],raw['metadatas'],raw['documents'],strict=True)}
             for r in records:
                 v,m,d=by_id[r['id']]
-                if d!=r['text'] or not self.valid(v) or any(m.get(k)!=r[k] for k in ('owner_key','kind','record_version','content_hash')) or m.get('embedding_profile')!=self.settings.embedding_profile: return False
+                if d!=r['text'] or not self.valid(v) or any(m.get(k)!=r[k] for k in ('owner_key','kind','record_version','content_hash','source_conversation_id')) or m.get('embedding_profile')!=self.settings.embedding_profile: return False
             return True
         except (KeyError,TypeError,ValueError): return False
 
-    async def query(self,vector,owner,kinds,limit):
+    async def query(self,vector,owner,kinds,limit,source_conversation_id=None):
         if not self.valid(vector) or not 1<=limit<=12: raise AppError('MEMORY_INDEX_INCONSISTENT','私人记忆检索参数无效。',503)
         def read():
             from chromadb.errors import NotFoundError
             try:
-                return self._collection().query(query_embeddings=[vector],where=self.where(owner,kinds),
+                where=self.where(owner,kinds)
+                if source_conversation_id:
+                    where={'$and':[where,{'source_conversation_id':source_conversation_id}]}
+                return self._collection().query(query_embeddings=[vector],where=where,
                     n_results=limit,include=['metadatas','distances'])
             except NotFoundError:
                 self.collection=None

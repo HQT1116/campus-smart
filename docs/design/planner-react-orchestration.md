@@ -1,5 +1,7 @@
 # Planner 闭环、结构化通信与子 Agent ReAct 设计
 
+2026-12-21 MCP/学术增量已实现、默认关闭：四领域MCP经ToolGateway接入，父动作/改写预算一次预占。academic_agent/research_papers、paper证据、独立v5状态支持g1–g5，仍每批4/总8任务/并发2/最多3批；SQL按已存Agent/purpose核对能力，恢复只结算、不重放。 见 [实施记录](../implementation-mcp.md)、[MCP设计](mcp-tools.md) 和 [学术设计](academic-agent.md)。下文原阶段范围保持历史含义。
+
 2026-12-21检索入口已统一：Planner的RecallController使用retrieve，专业ReAct使用memory_retrieve，服务端映射retrieve_memory，支持语义/关键词/时间/混合/顺序浏览，模型生成参数并主动分页。MemoryRetrievalResult独立私人传递，不进入可信证据/绑定/DomainOutput；SSE仅retrieve安全活动，公开步骤显示tool/retrieve_memory。每次原子扣一次父动作及专业步骤，每消费者4次/父run8次，最后一步仍只能finish；模型Schema按剩余能力展示，新入口耗尽不会重新展示旧搜索。全量汇总核对同retrieval_id的连续完整页面，候选耗尽不等于全库覆盖。旧search/query_history动作仅兼容解析，完整契约见 [统一检索设计](unified-memory-retrieval.md)。
 
 后续增量 [三级记忆](three-level-memory.md) 已实现，2026-12-20已加入情景来源原文回查：Planner使用自己的RecallController，专业Agent通过memory_search/memory_read_source主动取得独立私人observations。它们不进入可信输出/证据/跨批绑定；内部动作在公开步骤映射为tool/search_memory或tool/read_memory_source，无私人正文。本文“不引入跨会话记忆”仅描述最初M2a交付边界；后续契约以三级记忆设计为准。验收场景表是目标，实际已测/未测以 [实施记录](../implementation-planner-react.md)、[记忆实施记录](../implementation-three-level-memory.md) 和 [交接](../HANDOFF.md) 为准。

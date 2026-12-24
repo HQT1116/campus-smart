@@ -1,5 +1,7 @@
 # 前端工作台设计
 
+2026-12-21 MCP/学术增量已实现、默认关闭：论文来源卡、五意图路由v2及metadata v5三形态解析已接入；保留四answer_mode，学术经auto进入。显示实际版本/作者/日期/短摘录和摘要依据，断流后只GET恢复。59项前端测试与生产构建通过，浏览器端到端未验。 见 [实施记录](../implementation-mcp.md)、[MCP设计](mcp-tools.md) 和 [学术设计](academic-agent.md)。下文原阶段范围保持历史含义。
+
 2026-12-21统一检索活动operation=retrieve已接入，显示“检索记忆”；兼容query_history的“查询对话记录”和read_source的“查看历史原文”。解码拒绝关键词/时间等过滤条件、原文、来源ID、评分、游标等额外字段。流式事件、历史与运行快照共用投影并按activity_id去重，恢复仅GET，不重放检索。Agent主动生成工具参数，无新增确认弹窗；用户仍可从长期记忆详情进入本人来源会话。见 [统一检索契约](unified-memory-retrieval.md)。
 
 2026-12-17 三级记忆界面已实现：折叠MemoryPanel支持列表、详情、来源对话、偏好更正、删除和API错误。自动偏好无确认弹窗，允许为空；memory_status与memory_activity恢复安全活动，默认不展开正文。删除长期记录不等于删除聊天历史。见 [技术方案](three-level-memory.md#9-管理-api活动与前端) 和 [实施记录](../implementation-three-level-memory.md)。

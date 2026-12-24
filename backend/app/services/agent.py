@@ -166,7 +166,7 @@ class AgentService:
                 calls += 1
                 from app.services.run_budget import current_budget
                 budget=current_budget.get()
-                if budget is not None: await budget.reserve_action()
+                if budget is not None and getattr(self.executor, 'gateway', None) is None: await budget.reserve_action()
                 result = await self.executor.execute(context, request, emit, **({'policy':self.policy} if self.policy else {}),
                     **({'quota':task_context.tool_quota} if task_context else {}))
                 if results is not None and request.name in ('preview_reservation','preview_bill'):

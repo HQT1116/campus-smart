@@ -103,6 +103,33 @@ class Settings(BaseSettings):
     agent_timeout_seconds: float = Field(default=30, gt=0, le=60)
     tool_timeout_seconds: float = Field(default=5, gt=0, le=10)
     tool_result_max_bytes: int = Field(default=12000, ge=256, le=32000)
+    mcp_enabled: bool = False
+    mcp_venue_url: str = 'http://127.0.0.1:8101/api/v1/mcp'
+    mcp_billing_url: str = 'http://127.0.0.1:8102/api/v1/mcp'
+    mcp_knowledge_url: str = 'http://127.0.0.1:8103/api/v1/mcp'
+    mcp_academic_url: str = 'http://127.0.0.1:8104/api/v1/mcp'
+    mcp_venue_service_token: SecretStr = Field(default=SecretStr(''), repr=False)
+    mcp_billing_service_token: SecretStr = Field(default=SecretStr(''), repr=False)
+    mcp_knowledge_service_token: SecretStr = Field(default=SecretStr(''), repr=False)
+    mcp_academic_service_token: SecretStr = Field(default=SecretStr(''), repr=False)
+    mcp_connect_timeout_seconds: float = Field(default=3, gt=0, le=10, allow_inf_nan=False)
+    mcp_discovery_ttl_seconds: int = Field(default=300, ge=1, le=300)
+    mcp_ticket_ttl_seconds: int = Field(default=45, ge=1, le=45)
+    mcp_max_in_flight_per_server: int = Field(default=2, ge=1, le=2)
+    mcp_server_max_in_flight: int = Field(default=8, ge=1, le=8)
+    mcp_wire_max_bytes: int = Field(default=65536, ge=1024, le=65536)
+    mcp_knowledge_timeout_seconds: float = Field(default=15, gt=0, le=20, allow_inf_nan=False)
+    academic_enabled: bool = False
+    academic_tool_timeout_seconds: float = Field(default=20, gt=0, le=20, allow_inf_nan=False)
+    academic_timeout_seconds: float = Field(default=60, gt=0, le=60, allow_inf_nan=False)
+    academic_max_tool_calls: int = Field(default=3, ge=1, le=3)
+    academic_result_max_bytes: int = Field(default=12000, ge=1024, le=12000)
+    paper_search_cache_ttl_seconds: int = Field(default=900, ge=1, le=900)
+    paper_version_cache_ttl_seconds: int = Field(default=86400, ge=1, le=86400)
+    paper_latest_cache_ttl_seconds: int = Field(default=900, ge=1, le=900)
+    paper_empty_cache_ttl_seconds: int = Field(default=60, ge=1, le=60)
+    arxiv_min_interval_seconds: float = Field(default=3, ge=3, allow_inf_nan=False)
+    arxiv_max_in_flight: Literal[1] = 1
     rag_enabled: bool = False
     rag_knowledge_base_id: str = "campus-public"
     rag_import_root: Path = ROOT / ".data/rag/import"
@@ -157,6 +184,22 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_limits(self):
+        from urllib.parse import urlsplit
+        for domain in ('venue', 'billing', 'knowledge', 'academic'):
+            endpoint = urlsplit(getattr(self, f'mcp_{domain}_url'))
+            if (endpoint.scheme != 'http' or endpoint.hostname not in ('127.0.0.1', '::1', 'localhost')
+                    or endpoint.username or endpoint.password or endpoint.query or endpoint.fragment
+                    or endpoint.path != '/api/v1/mcp'):
+                raise ValueError('MCP endpoints require loopback HTTP /api/v1/mcp without credentials or query')
+        if self.mcp_enabled:
+            domains = ['venue', 'billing'] + (['knowledge'] if self.rag_enabled else []) + (['academic'] if self.academic_enabled else [])
+            if not self.redis_url or any(not getattr(self, f'mcp_{domain}_service_token').get_secret_value() for domain in domains):
+                raise ValueError('MCP requires Redis and independent per-domain service credentials')
+            secrets = [getattr(self, f'mcp_{domain}_service_token').get_secret_value() for domain in domains]
+            if len(set(secrets)) != len(secrets):
+                raise ValueError('MCP service credentials must differ by domain')
+        if self.academic_enabled and not (self.mcp_enabled and self.intent_enabled):
+            raise ValueError('ACADEMIC_ENABLED requires MCP_ENABLED and INTENT_ENABLED')
         if self.three_level_memory_enabled:
             if not self.embedding_configured or not self.model_configured:
                 raise ValueError('Three-level memory requires LLM and Embedding configuration')

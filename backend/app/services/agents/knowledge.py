@@ -20,12 +20,21 @@ class KnowledgeAgent:
             await self.memory.recall(context,self.agent_id,task_context.prepared if task_context else None)
         options = {'prepared':task_context.prepared,'task':task_context.task} if task_context else {}
         query = task_context.task.request_excerpt if task_context else context.message
+        remote_options = {}
+        if hasattr(self.rag, 'gateway'):
+            from app.schemas.tools import ToolContext
+            from app.schemas.mcp import GatewayCallContext
+            from app.services.run_budget import current_budget
+            remote_options['gateway_context'] = GatewayCallContext(ToolContext(user_id=context.user_id,
+                conversation_id=context.conversation_id,run_id=context.run_id,
+                task_id=task_context.task.task_id if task_context else None), context.deadline,
+                budget=current_budget.get(), agent_id='knowledge_agent')
         if self.settings.rag_rewrite_enabled:
             history = await self.memory.retrieval_history(context.user_id, context.conversation_id,
                 **({'prepared':task_context.prepared} if task_context else {}))
-            retrieval = await self.rag.retrieve(query, history=history)
+            retrieval = await self.rag.retrieve(query, history=history, **remote_options)
         else:
-            retrieval = await self.rag.retrieve(query)
+            retrieval = await self.rag.retrieve(query, **remote_options)
         if hasattr(retrieval, 'model_dump'):
             retrieval = retrieval.model_dump()
         messages, sources = await self.memory.build_knowledge(context.user_id, context.conversation_id,

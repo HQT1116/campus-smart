@@ -2,7 +2,7 @@
 
 2026-12-21画像后续规则替代下文原“摘要同时提取”：每用户跨会话五次成功摘要独立参考25条原文提取开放类别画像，失败不影响摘要，允许空与去重。源码新增0008迁移，见 [画像设计](profile-memory-cadence.md)。
 
-2026-12-21统一模型入口已实现，契约以 [统一记忆检索](unified-memory-retrieval.md) 为准：retrieve_memory支持semantic/keyword/time/hybrid/list及模型生成的改写、关键词、带时区时间、角色、范围、条数和字段投影。精确SQL模式覆盖本人保留的归档/未归档原文，有精确total与稳定分页；混合采用RRF，语义原文由有效情景展开，不等同于逐消息向量索引。结果区分完整/候选/片段/省略正文；全量汇总须核对同检索链的连续页面。初始只见工作记忆，无新HTTP/迁移；旧query_chat_history、conversation_start和语义search保持解析兼容。新配额MEMORY_RETRIEVAL_*及召回输出768见新设计。
+2026-12-21统一模型入口已实现，契约以 [统一记忆检索](unified-memory-retrieval.md) 为准：retrieve_memory支持semantic/keyword/time/hybrid/list及模型生成的改写、关键词、带时区时间、角色、范围、条数和字段投影；检索默认优先当前会话，跨会话范围必须得到当前用户明确意图的服务端授权。精确SQL模式覆盖本人保留的归档/未归档原文，有精确total与稳定分页；混合采用RRF，语义原文由有效情景展开，不等同于逐消息向量索引。结果区分完整/候选/片段/省略正文；全量汇总须核对同检索链的连续页面。初始只见工作记忆，无新HTTP/迁移；旧query_chat_history、conversation_start和语义search保持解析兼容。新配额MEMORY_RETRIEVAL_*及召回输出768见新设计。
 
 2026-12-20 原文回查已实现：Planner/专业Agent默认仍只看工作记忆；主动搜索到情景后，可选择read_memory_source读取其归档来源5条原文。每次模型交付前重新SQL核验，来源删除/过期后撤销后续交付；回查不复活工作历史、不移动归档边界。按条分页与输出预算控制，过长单条标记content_truncated；“查看历史原文”活动仅投影状态/数量，不将原文写入SSE/运行元数据。详见 [来源回查方案](three-level-memory.md#64-情景来源原文回查2026-12-18-增量)。
 

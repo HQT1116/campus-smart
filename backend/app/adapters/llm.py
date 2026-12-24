@@ -183,6 +183,9 @@ class OpenAIModel:
                 raise ValueError('Nonfinite classification value')
 
             data = json.loads(content, object_pairs_hook=unique_object, parse_constant=reject_constant)
+            if self.settings.academic_enabled:
+                from app.schemas.intent_v2 import IntentClassificationV2
+                return IntentClassificationV2.model_validate(data)
             return IntentClassification.model_validate(data)
         except (ValidationError, ValueError, TypeError, IndexError, AttributeError):
             raise AppError('INTENT_RESPONSE_INVALID', '意图分类结果格式无效。', 503) from None
@@ -194,6 +197,8 @@ class OpenAIModel:
         await reserve_model_request()
         from app.adapters.planner import planning_messages
         from app.schemas.orchestration import PlannerModelResponse
+        if self.settings.academic_enabled:
+            from app.adapters.planner_v5 import planning_messages
         async with model_errors():
             response = await self.client.chat.completions.create(model=self.settings.llm_model,
                 messages=planning_messages(request),max_tokens=self.settings.planner_output_max_tokens,

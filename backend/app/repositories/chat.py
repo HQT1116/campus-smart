@@ -14,6 +14,9 @@ from app.schemas.chat_metadata import decode_chat_metadata
 def terminal_metadata(metadata, status, code, elapsed=None):
     if not metadata or metadata.get('answer_mode') != 'auto':
         return metadata
+    if metadata.get('schema_version')==5:
+        from app.services.metadata_v5 import interrupt_metadata
+        return interrupt_metadata(metadata,status,code,elapsed)
     if metadata.get('schema_version')==4:
         from app.services.planner_loop_state import interrupt_metadata
         return interrupt_metadata(metadata,status,code)
@@ -38,6 +41,9 @@ LIVE = ("pending", "running")
 
 
 def validate_metadata_transition(previous,current):
+    if previous and previous.get('schema_version')==5:
+        from app.services.metadata_v5 import validate_transition
+        return validate_transition(previous,current)
     if previous and previous.get('schema_version')==4:
         from app.services.planner_loop_state import validate_transition
         return validate_transition(previous,current)
@@ -217,6 +223,8 @@ class ChatRepository:
             return {row.kind+':'+hashlib.sha256(str(sorted(row.fields.items())).encode()).hexdigest()[:16]:dict(row.fields) for row in rows}
 
     async def validate_agent_previews(self, user, cid, rid, agent_id, preview_ids, tool_ids, *, task_id=None):
+        if agent_id not in ('venue_agent','billing_agent'):
+            raise AppError('AGENT_RESPONSE_INVALID','该助手没有业务预览权限。',403)
         from app.models.business import BusinessPreview
         from app.models.tools import ToolCall
         name, kind = ('preview_reservation', 'reservation') if agent_id == 'venue_agent' else ('preview_bill', 'bill')
@@ -274,6 +282,8 @@ class ChatRepository:
                     await self.memory_repo.enqueue_if_due(s,user,cid,rid)
 
     async def _retain_runtime_previews(self,session,run,metadata,now):
+        if metadata and metadata.get('schema_version')==5 and metadata.get('execution_kind')=='planner_loop':
+            return await self._retain_v5_previews(session,run,metadata,now)
         if not metadata or metadata.get('schema_version')!=4: return metadata
         from copy import deepcopy
         from app.models.tools import ToolCall
@@ -289,6 +299,23 @@ class ChatRepository:
                 preview=await session.get(BusinessPreview,identity)
                 if (preview and preview.user_id==run.user_id and preview.conversation_id==run.conversation_id
                     and preview.status=='pending_confirmation' and preview.expires_at>now):
+                    task['report']['preview_ids']=list(dict.fromkeys([*task['report']['preview_ids'],identity]))
+        return decode_chat_metadata(value).model_dump()
+
+    async def _retain_v5_previews(self,session,run,metadata,now):
+        from copy import deepcopy
+        from app.models.tools import ToolCall
+        from app.models.business import BusinessPreview
+        value=deepcopy(metadata)
+        calls=(await session.scalars(select(ToolCall).where(ToolCall.run_id==run.id,
+            ToolCall.user_id==run.user_id,ToolCall.conversation_id==run.conversation_id))).all()
+        for task in value['state']['tasks']:
+            if task['status']!='interrupted' or task['assignment']['agent_id'] not in ('venue_agent','billing_agent'): continue
+            for call in calls:
+                identity=(call.result_summary or {}).get('preview_id')
+                if call.task_id!=task['assignment']['task_id'] or not identity: continue
+                preview=await session.get(BusinessPreview,identity)
+                if preview and preview.user_id==run.user_id and preview.conversation_id==run.conversation_id and preview.status=='pending_confirmation' and preview.expires_at>now:
                     task['report']['preview_ids']=list(dict.fromkeys([*task['report']['preview_ids'],identity]))
         return decode_chat_metadata(value).model_dump()
 

@@ -22,16 +22,24 @@ REGISTRY = {
 
 
 class ToolExecutor:
-    def __init__(self, business, audit, settings, workflow=None):
+    def __init__(self, business, audit, settings, workflow=None, gateway=None):
         self.business, self.audit, self.settings = business, audit, settings
         self.workflow = workflow
+        self.gateway = gateway
 
     def definitions(self, policy=None):
         return [{'type': 'function', 'function': {'name': name, 'description': description,
                  'parameters': schema.model_json_schema()}} for name, (schema, description) in REGISTRY.items()
                 if policy is None or name in policy.allowed_tools]
 
-    async def execute(self, context, request, emit, *, policy=None, quota=None):
+    async def execute(self, context, request, emit, *, policy=None, quota=None, gateway_context=None):
+        if self.gateway is not None:
+            from app.schemas.mcp import GatewayCallContext
+            from app.services.run_budget import current_budget
+            budget = current_budget.get()
+            call = gateway_context or GatewayCallContext(context, min(monotonic()+self.settings.tool_timeout_seconds,
+                budget.deadline if budget else float('inf')), budget=budget)
+            return (await self.gateway.invoke(call, request, emit, policy=policy, quota=quota)).data
         if quota is not None:
             await quota.reserve()
         name = request.name if request.name in REGISTRY else 'unregistered'

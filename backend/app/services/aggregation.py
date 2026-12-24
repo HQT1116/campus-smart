@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from app.core.errors import AppError
 
-TITLES={'general_agent':'通用问答','knowledge_agent':'校园资料','venue_agent':'场馆服务','billing_agent':'账单服务'}
+TITLES={'general_agent':'通用问答','knowledge_agent':'校园资料','venue_agent':'场馆服务','billing_agent':'账单服务','academic_agent':'学术论文'}
 
 
 @dataclass(frozen=True)

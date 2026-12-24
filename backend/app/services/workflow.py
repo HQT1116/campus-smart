@@ -39,6 +39,10 @@ class BusinessWorkflowService:
                     await self.repo.chat._live(session, user, conversation_id, context.run_id)
                 else:
                     await self.repo.chat.owned(session, user, conversation_id, lock=True)
+            if context is not None and getattr(context, 'tool_call_id', None):
+                from app.repositories.tools import ToolRepository
+                await ToolRepository(self.repo.db, self.repo.chat).authorize_invocation(context, context.tool_call_id,
+                    'preview_reservation' if kind == 'reservation' else 'preview_bill', session=session)
             draft = None
             if context:
                 draft = await session.get(BusinessDraft, (conversation_id, kind))
@@ -84,6 +88,7 @@ class BusinessWorkflowService:
                     row.status = 'cancelled'
                     session.add(BusinessEvent(id=str(uuid4()),user_id=user,preview_id=row.id,kind=kind,action='cancelled'))
             if missing:
+                if context: await self.repo.chat._live(session,user,conversation_id,context.run_id)
                 return dict(simulated=True, status='needs_clarification', kind=kind, fields=merged, missing_fields=missing)
             row = BusinessPreview(id=str(uuid4()), user_id=user, conversation_id=conversation_id, kind=kind,
                 fields=merged, status='pending_confirmation', created_at=now, expires_at=now+timedelta(minutes=10))
@@ -96,8 +101,18 @@ class BusinessWorkflowService:
     async def _correlate_preview(self,session,context,preview_id):
         # Commit the preview reference atomically with the preview. A lost response
         # or failed tool projection must never cause a second prepare request.
-        if context is None or getattr(context,'step_no',None) is None: return
+        if context is None: return
         from app.models.tools import ToolCall
+        if getattr(context, 'tool_call_id', None):
+            from app.repositories.tools import ToolRepository
+            await ToolRepository(self.repo.db,self.repo.chat).authorize_invocation(context,context.tool_call_id,
+                'preview_reservation' if (await session.get(BusinessPreview,preview_id)).kind=='reservation' else 'preview_bill',session=session)
+            call = await session.scalar(select(ToolCall).where(ToolCall.id == context.tool_call_id).with_for_update())
+            if call is None or call.status != 'running':
+                raise AppError('TOOL_AUDIT_UNAVAILABLE', '预览审计关联无效。', 503)
+            call.result_summary = {**(call.result_summary or {}), 'preview_id': preview_id, 'preview_committed': True}
+            return
+        if getattr(context, 'step_no', None) is None: return
         call=await session.scalar(select(ToolCall).where(ToolCall.run_id==context.run_id,
             ToolCall.user_id==context.user_id,ToolCall.conversation_id==context.conversation_id,
             ToolCall.task_id==context.task_id,ToolCall.step_no==context.step_no,ToolCall.status=='running'))

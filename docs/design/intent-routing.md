@@ -1,5 +1,7 @@
 # 意图识别与自动路由设计
 
+2026-12-21 MCP/学术增量已实现、默认关闭：ACADEMIC_ENABLED启用后增加academic→academic_agent，路由/摘要schema_version=2；旧version1保持严格。独立route仍只决策，单目标auto执行，M1五目标拆分零执行，M2a支持五目标分批。 见 [实施记录](../implementation-mcp.md)、[MCP设计](mcp-tools.md) 和 [学术设计](academic-agent.md)。下文原阶段范围保持历史含义。
+
 2026-12-17 三级记忆适配已实现：three_level_v1会话仅使用未压缩原文最近最多8条，不读旧summary，不检索长期、不触发压缩、不改变策略。Planner/专业Agent在执行阶段主动检索；legacy策略保留原上下文。见 [技术方案](three-level-memory.md#3-工作记忆缓存与路由) 与 [实施记录](../implementation-three-level-memory.md)。
 
 2026-12-17 M2a已实现、默认关闭：Planner分批规划/复评/合并与有界重规划、子Agent统一结构化ReAct、可信结果/证据和跨批绑定；新增metadata v4、批次/步骤SSE与0006审计。旧显式/单目标与M1继续兼容。实际模块、接口投影、验证与限制见 [设计](planner-react-orchestration.md) 和 [实施记录](../implementation-planner-react.md)。代码默认关闭不等于本机未启用：本机数据库已于2026-12-18升级至0007，用户当前配置已开启M2a并反馈简单试用可用；默认值、磁盘配置与验收范围见 [交接](../HANDOFF.md)。三级记忆已实现、默认关闭；源码和本机库均0007，见 [实施记录](../implementation-three-level-memory.md)。

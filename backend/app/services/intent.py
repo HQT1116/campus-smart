@@ -21,10 +21,13 @@ class IntentRoutingService:
         self.repo, self.classifier, self.settings = repo, classifier, settings
         self.counter = Utf8TokenCounter()
 
+    def classification_messages(self, text, history, summary):
+        return classification_messages(text,history,summary,academic=self.settings.academic_enabled)
+
     def _messages(self, text, state, rows):
         budget = min(self.settings.intent_input_max_tokens, self.settings.input_budget,
                      self.settings.llm_context_window - 256 - self.settings.chat_token_reserve)
-        messages = classification_messages(text, [], '')
+        messages = self.classification_messages(text, [], '')
         if self.counter.count_messages(messages) > budget:
             raise AppError('INPUT_TOO_LONG', '当前问题与分类上下文超过路由输入预算。')
         turns = []
@@ -36,18 +39,22 @@ class IntentRoutingService:
                 turns.append([{'role': r['role'], 'content': r['content']} for r in (first, second)])
         history = []
         for turn in reversed(turns[-8:] if state.get('memory_policy')=='three_level_v1' else turns[-4:]):
-            trial = classification_messages(text, turn + history, '')
+            trial = self.classification_messages(text, turn + history, '')
             if self.counter.count_messages(trial) > budget:
                 break
             history = turn + history
-        messages = classification_messages(text, history, '')
+        messages = self.classification_messages(text, history, '')
         if state['summary_text']:
-            trial = classification_messages(text, history, state['summary_text'])
+            trial = self.classification_messages(text, history, state['summary_text'])
             if self.counter.count_messages(trial) <= budget:
                 messages = trial
         return messages
 
     async def route(self, user: str, cid: str, text: str) -> IntentRoute:
+        Classification,Scores,Route,targets=IntentClassification,IntentScores,IntentRoute,TARGET_AGENTS
+        if self.settings.academic_enabled:
+            from app.schemas.intent_v2 import IntentClassificationV2,IntentScoresV2,IntentRouteV2,TARGET_AGENTS as targets
+            Classification,Scores,Route=IntentClassificationV2,IntentScoresV2,IntentRouteV2
         started = monotonic()
         route_type, source, error_type = 'failed', 'none', 'none'
         selected = []
@@ -61,8 +68,8 @@ class IntentRoutingService:
                 state = await self.repo.state(user, cid)
                 # Authorization always precedes the prefilter and external calls.
                 if text.casefold().rstrip('。.!！?？～~') in SIMPLE_EXPRESSIONS:
-                    classification = IntentClassification(
-                        scores=IntentScores(general=1, knowledge=0, venue=0, billing=0), needs_clarification=False)
+                    classification = Classification(
+                        scores=Scores(general=1, knowledge=0, venue=0, billing=0,**({'academic':0} if self.settings.academic_enabled else {})), needs_clarification=False)
                     source = 'prefilter'
                 else:
                     source = 'llm'
@@ -73,7 +80,7 @@ class IntentRoutingService:
                     try:
                         raw = await self.classifier.classify_intent(messages)
                         # Validate even injected adapters rather than trusting their return type.
-                        classification = IntentClassification.model_validate(raw.model_dump() if isinstance(raw, IntentClassification) else raw)
+                        classification = Classification.model_validate(raw.model_dump() if hasattr(raw,'model_dump') else raw)
                     except (ValidationError, ValueError, TypeError):
                         raise AppError('INTENT_RESPONSE_INVALID', '意图分类结果格式无效。', 503) from None
                     except (AppError, TimeoutError):
@@ -88,8 +95,8 @@ class IntentRoutingService:
                 else:
                     route_type = 'single_agent' if len(selected) == 1 else 'multi_agent'
                     reason = 'simple_expression' if source == 'prefilter' else 'single_intent' if len(selected) == 1 else 'multiple_intents'
-                return IntentRoute(
-                    route_type=route_type, intents=selected, target_agents=[TARGET_AGENTS[name] for name in selected],
+                return Route(
+                    route_type=route_type, intents=selected, target_agents=[targets[name] for name in selected],
                     scores=classification.scores, reason_code=reason, source=source,
                     clarification_question=CLARIFICATION if route_type == 'clarification' else None,
                     elapsed_ms=int((monotonic()-started)*1000), context_version=state['context_version'])
@@ -108,5 +115,5 @@ class IntentRoutingService:
         finally:
             log.info('intent_route request_id=%s conversation_id=%s route_type=%s source=%s intents=%s targets=%s elapsed_ms=%d input_bytes=%d error_type=%s',
                      current_request_id.get(), cid, route_type, source, ','.join(selected),
-                     ','.join(TARGET_AGENTS[name] for name in selected), int((monotonic()-started)*1000),
+                     ','.join(targets[name] for name in selected), int((monotonic()-started)*1000),
                      len(text.encode('utf-8')), error_type)

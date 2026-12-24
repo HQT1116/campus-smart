@@ -1,5 +1,7 @@
 # 场馆与账单工具设计
 
+2026-12-21 MCP/学术增量已实现、默认关闭：venue四工具和billing两工具已通过独立MCP Server提供；复用原领域/工作流服务。平台网关管准入/预算/审计，Server最终校验归属；预览同事务关联准确tool_call_id，丢响应读SQL，confirm仍仅用户独立HTTP。 见 [实施记录](../implementation-mcp.md)、[MCP设计](mcp-tools.md) 和 [学术设计](academic-agent.md)。下文原阶段范围保持历史含义。
+
 2026-12-20现状：M2a与三级记忆均已实现，代码默认关闭。Planner分批规划/复评/合并、子Agent结构化ReAct、可信结果与跨批绑定见 [设计](planner-react-orchestration.md) 和 [实施记录](../implementation-planner-react.md)。本机数据库已于2026-12-18备份迁移至0007；跨会话情景/可选偏好、主动搜索及命中后原文回查见 [三级记忆设计](three-level-memory.md)。私人记忆不作公共证据、业务参数绑定或确认。磁盘配置、启动阻塞与真实验证范围以 [交接](../HANDOFF.md) 为准。
 
 2026-12-16 多 Agent M1 已实现，默认关闭：每类业务 Agent 最多一个任务，避免同一 (conversation_id, kind) 草稿混写；场馆与账单可独立并行。工具审计含服务端 task_id，预览校验匹配任务；回答失败后仍按成功审计恢复已保存预览。Planner/聊天不能确认预览，每份由用户分别确认并使用独立幂等键。M1引入0005，本机库现为0006；M2a还按持久化状态恢复预览，不能重放prepare；见 [技术设计](multi-agent-orchestration.md) 和 [实施记录](../implementation-multi-agent.md)。

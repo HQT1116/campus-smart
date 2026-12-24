@@ -1,12 +1,14 @@
 # 校园智能服务平台
 
-2026-12-21同日画像增量：每用户跨会话累计五次成功情景摘要后独立提取画像，支持六类以外的稳定偏好，空结果和同值去重继续保留。见 [画像设计](docs/design/profile-memory-cadence.md) 和 [实施记录](docs/implementation-three-level-memory.md)。源码head现为0008_profile_memory；本机库本轮未迁移，加载新代码前先备份再upgrade head。没有新增必填env字段。下方0007/无需迁移均为此前阶段记录，MCP仍为下一模块。
+2026-12-21 MCP与学术模块已实现，默认关闭：venue/billing/knowledge/academic 四领域独立 Server，平台内 ToolGateway + 官方 MCP Client，新增 academic_agent 做检索、摘要阅读及摘要比较。单目标 auto、M1/M2a、路由 v2 / metadata v5 和前端来源恢复已接入。安装、四进程启动、配置与实际验证见 [实施记录](docs/implementation-mcp.md)，契约见 [MCP设计](docs/design/mcp-tools.md) 与 [学术设计](docs/design/academic-agent.md)。下方旧阶段记录按各自时间范围阅读。
 
-2026-12-21当前记忆阶段已收尾，用户决定保持现有能力，下一会话推进MCP工具。先读 [交接](docs/HANDOFF.md)、[文档/代码核查](docs/audit-memory-handoff-2026-12-21.md) 和 [MCP准备计划](docs/superpowers/plans/2026-12-21-mcp-tools-next-session.md)。MCP设计/代码尚未开始，现有应用内工具不等于MCP服务；记忆质量与规模优化暂缓。
+2026-12-21同日画像增量：每用户跨会话累计五次成功情景摘要后独立提取画像，支持六类以外的稳定偏好，空结果和同值去重继续保留。见 [画像设计](docs/design/profile-memory-cadence.md) 和 [实施记录](docs/implementation-three-level-memory.md)。源码head现为0008_profile_memory；本机库本轮未迁移，加载新代码前先备份再upgrade head。没有新增必填env字段。下方0007/无需迁移均为此前阶段记录，MCP实现及验证以开头实施记录为准。
+
+2026-12-21记忆阶段已收尾，用户决定保持现有能力，质量与规模优化暂缓。先读 [交接](docs/HANDOFF.md) 与当前MCP设计；[原准备计划](docs/superpowers/plans/2026-12-21-mcp-tools-next-session.md)已接续为分阶段计划。六业务工具现已提供MCP入口，关闭MCP时仍用原进程内路径。
 
 2026-12-21记忆检索已统一为模型主动调用retrieve_memory：选择semantic/keyword/time/hybrid/list，生成改写、关键词、时间范围、角色、会话范围、条数和返回字段；有界结果提供分页、数量和覆盖提示。关键词/时间/list可批量读取本人保留的SQL原文；语义原文来自命中情景的来源消息。默认每页10条、最多50条，MEMORY_RETRIEVAL_*均有默认值；召回决策输出默认调到768。无需新迁移，加载新后端代码后生效；本轮未修改真实.env、重启或调用付费模型。见 [统一检索设计](docs/design/unified-memory-retrieval.md) 和 [实施记录](docs/implementation-three-level-memory.md#2026-12-21-统一记忆检索工具)。
 
-**三级记忆已实现，代码默认关闭。** 单条completed消息达到15条时，严格归档最早5条；偏好允许为空，相同值不重复写入。Planner与专业Agent初始仅见工作原文，长期情景/偏好主动检索。见 [方案](docs/design/three-level-memory.md)、[实施记录](docs/implementation-three-level-memory.md) 和 [交接](docs/HANDOFF.md)。源码head0007，本机库2026-12-18已备份迁移至0007、用户后续已自行开启；本次未重新读取配置或修改运行环境。新环境先迁移并配置开关，已有进程须加载新代码后生效。
+**三级记忆已实现，代码默认关闭。** 单条completed消息达到15条时，严格归档最早5条；偏好允许为空，相同值不重复写入。Planner与专业Agent初始仅见工作原文，长期情景/偏好主动检索。见 [方案](docs/design/three-level-memory.md)、[实施记录](docs/implementation-three-level-memory.md) 和 [交接](docs/HANDOFF.md)。当前源码head为0008_profile_memory；已有数据库若仍是0007，必须先备份并执行 Alembic upgrade head，再启动新代码。
 
 2026-12-17已实现 [Planner闭环与结构化ReAct（M2a）](docs/design/planner-react-orchestration.md)：规划、分批并行、批后复评、跨批绑定、有界重规划和最终合并。专业动作含业务tool、公共RAG retrieve、finish及后续私人记忆动作，metadata v4与0006步骤审计；默认PLANNER_LOOP_ENABLED=false。验证见 [实施记录](docs/implementation-planner-react.md)。本机库先于2026-12-17迁移到0006，后于12-18备份升级0007；此前用户已开启M2a并简单试用，配置快照和验收范围见交接，本次未改运行环境。其他环境启动前仍须核对迁移。
 
@@ -16,7 +18,7 @@
 
 [专业 Agent 与单意图自动聊天](docs/design/specialist-agents-and-auto-chat.md) 已实现：自动模式先分类，单意图交给通用、资料、场馆或账单 Agent，多意图在新开关关闭时提示拆分，开启MULTI_AGENT_ENABLED后，按PLANNER_LOOP_ENABLED选择M1或M2a。工作台新增“自动”，默认仍为普通对话；旧 chat/knowledge/tools 兼容。见 [实施计划](docs/superpowers/plans/2026-12-16-specialist-agents-auto.md) 和 [实施记录](docs/implementation-specialist-agents-auto.md)。
 
-[多 Agent M1](docs/design/multi-agent-orchestration.md) 已实现：一次核心 Planner 分配独立任务，服务端默认并发 2，部分失败保留成功结果，前端按事项恢复来源、工具和预览。默认 MULTI_AGENT_ENABLED=false；启动新代码前须应用Alembic head（现为0007_three_level_memory）。开发库现已升级至0007，用户当前配置已开启M2a，启用步骤及验证边界见 [实施记录](docs/implementation-multi-agent.md)。M2a闭环与跨批依赖已实现，默认关闭；M2b同批复杂DAG/同域多预览后置。
+[多 Agent M1](docs/design/multi-agent-orchestration.md) 已实现：一次核心 Planner 分配独立任务，服务端默认并发 2，部分失败保留成功结果，前端按事项恢复来源、工具和预览。默认 MULTI_AGENT_ENABLED=false；启动新代码前须应用当前 Alembic head（0008_profile_memory）。M2a闭环与跨批依赖已实现，默认关闭；M2b同批复杂DAG/同域多预览后置。
 
 ## 目录结构
 

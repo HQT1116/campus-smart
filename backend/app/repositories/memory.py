@@ -162,7 +162,8 @@ class MemoryRepository:
 
     def record_snapshot(self,row):
         return dict(id=row.id,user_id=row.user_id,owner_key=self.owner_key(row.user_id),kind=row.kind,text=row.text,
-            record_version=row.record_version,content_hash=row.content_hash,embedding_profile=row.embedding_profile)
+            record_version=row.record_version,content_hash=row.content_hash,embedding_profile=row.embedding_profile,
+            source_conversation_id=row.source_conversation_id or '')
 
     async def staged_records(self,claim):
         async with self.db.session() as s:
@@ -354,11 +355,15 @@ class MemoryRepository:
             source_conversation_id=r.source_conversation_id,source_message_ids=r.source_message_ids,
             source_time=r.source_time.isoformat()+'Z',expires_at=r.expires_at.isoformat()+'Z')
 
-    async def list_records(self,user,kind,page,size):
+    async def list_records(self,user,kind,page,size,conversation_id=None):
         async with self.db.session() as s:
+            if conversation_id:
+                await self.chat.owned(s,user,conversation_id)
             now=await db_now(s)
             condition=[MemoryRecord.user_id==user,MemoryRecord.status=='active',MemoryRecord.deleted_at.is_(None),MemoryRecord.expires_at>now]
             if kind: condition.append(MemoryRecord.kind==kind)
+            if conversation_id:
+                condition.append(or_(MemoryRecord.kind=='preference',MemoryRecord.source_conversation_id==conversation_id))
             total=await s.scalar(select(func.count()).select_from(MemoryRecord).where(*condition))
             rows=(await s.scalars(select(MemoryRecord).where(*condition).order_by(MemoryRecord.source_time.desc(),MemoryRecord.id)
                 .offset((page-1)*size).limit(size))).all()

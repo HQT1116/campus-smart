@@ -29,17 +29,24 @@ def now_iso():
 
 
 class EvidenceRegistry:
-    def __init__(self, existing=()):
+    def __init__(self, existing=(), *, version=4):
         self.entries = {e.evidence_id:e for e in existing}
+        self.version=version
 
-    def register(self, task_id, step_no, kind, origin_id, data, *, source=None, version='1'):
+    def register(self, task_id, step_no, kind, origin_id, data, *, source=None, paper=None, version='1'):
         if kind=='knowledge': data={k:v for k,v in data.items() if k!='source_id'}
         digest = hashlib.sha256(canonical(data).encode()).hexdigest()
         for entry in self.entries.values():
             if (entry.task_id,entry.kind,entry.origin_id,entry.digest) == (task_id,kind,origin_id,digest): return entry
         if len(self.entries) >= 64: fail('ORCHESTRATION_BUDGET_EXHAUSTED')
-        entry = EvidenceRef(evidence_id=f'e{len(self.entries)+1}',task_id=task_id,step_no=step_no,
-            kind=kind,origin_id=origin_id,observed_at=now_iso(),source_version=str(version),digest=digest,source=source)
+        cls=EvidenceRef
+        extra={}
+        if self.version==5:
+            from app.schemas.agent_runtime_v5 import EvidenceRef as cls
+            if paper: paper=paper.model_copy(update={'source_id':f'E{len(self.entries)+1}'})
+            extra['paper']=paper
+        entry = cls(evidence_id=f'e{len(self.entries)+1}',task_id=task_id,step_no=step_no,
+            kind=kind,origin_id=origin_id,observed_at=now_iso(),source_version=str(version),digest=digest,source=source,**extra)
         if sum(len(e.model_dump_json().encode()) for e in [*self.entries.values(),entry]) > 98304:
             fail('TASK_EVIDENCE_INVALID')
         self.entries[entry.evidence_id] = entry
@@ -178,7 +185,7 @@ class GoalValidator:
             for criterion in goal.spec.completion_criteria:
                 if criterion.kind=='preview_ready': fail('PLANNER_DECISION_INVALID')
                 if criterion.kind=='evidence_available' and (not assessment.evidence_refs or
-                    not any(evidence.resolve(ref).kind=='knowledge' for ref in assessment.evidence_refs)):
+                    not any(evidence.resolve(ref).kind==('paper' if goal.intent=='academic' else 'knowledge') for ref in assessment.evidence_refs)):
                     fail('PLANNER_DECISION_INVALID')
                 if criterion.kind=='query_result_available' and not any(o.type==criterion.output_type for r in valid for o in r.outputs):
                     fail('PLANNER_DECISION_INVALID')

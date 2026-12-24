@@ -1,5 +1,7 @@
 # API 与领域模型设计
 
+2026-12-21 MCP/学术增量已实现、默认关闭：四独立/api/v1/mcp端点使用原生JSON-RPC，应用HTTP envelope保持；路由v2、metadata v5三形态、academic_result与paper证据已接入，旧v1–v4严格保留。单次票据由网关签发，GET恢复不执行工具。 见 [实施记录](../implementation-mcp.md)、[MCP设计](mcp-tools.md) 和 [学术设计](academic-agent.md)。下文原阶段范围保持历史含义。
+
 2026-12-21模型接口统一为retrieve_memory(MemoryRetrievalArgs)及ReAct memory_retrieve，返回私人MemoryRetrievalResult；Recall决策kind=retrieve。统一五种mode、targets、改写/关键词/时间/范围/角色/limit/return_fields/cursor，结果含items.fields、total_matches或candidate_count、retrieval_id/query_id、分页与完整性标记，交付前按服务端query_id重新SQL核验。MemoryObservation容纳该结果；两类模型请求带current_time/user_timezone，Recall另有剩余额度。memory_activity新增operation=retrieve，公开步骤映射tool/retrieve_memory；安全状态/数量/固定activity_id等可见，无查询条件、正文、记忆/来源ID或游标。HTTP路由与metadata v1–v4不变；新能力表只展示统一检索及来源读取，旧动作保留运行时解析兼容。详见 [统一契约](unified-memory-retrieval.md)，旧 [历史查询契约](three-level-memory.md#66-通用原始对话条件查询2026-12-21-范围修正) 保留兼容说明。
 
 2026-12-20 情景来源原文回查已实现：模型内部只读 read_memory_source 仅接受同消费者同父run已检索情景的 memory_id/offset/limit；SQL核验来源，分页并明确标记超长片段。无新增HTTP接口、表或迁移。memory_activity.operation扩展read_source，SSE/历史/run只恢复数量、状态和安全错误码，不携带原文或来源ID；metadata v1–v4不变。完整契约见 [三级记忆来源回查](three-level-memory.md#64-情景来源原文回查2026-12-18-增量)。

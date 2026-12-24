@@ -6,6 +6,7 @@ from uuid import uuid4
 
 from app.schemas.memory import ChatHistoryArgs, ChatHistoryResult
 from app.services.run_budget import current_budget
+from app.services.memory_scope import enforce_scope
 
 
 def binding(context, consumer):
@@ -51,6 +52,9 @@ class ChatHistoryService:
     async def query(self,context,consumer,args,prepared):
         await self.repo.chat.state(context.user_id,context.conversation_id)
         args=ChatHistoryArgs.model_validate(args)
+        effective_scope, forced_scope = enforce_scope(args.scope, context.message)
+        if effective_scope != args.scope:
+            args = args.model_copy(update={'scope': effective_scope})
         if not self.settings.three_level_memory_enabled or prepared.memory_policy!='three_level_v1':
             return ChatHistoryResult(status='unavailable',degraded_code='MEMORY_DISABLED')
         budget=current_budget.get()
@@ -70,6 +74,8 @@ class ChatHistoryService:
                 rows,total=await self.repo.history_page(context.user_id,context.conversation_id,context.run_id,
                     filters,state['snapshot'],state['anchor'])
                 result=self.result(query_id,state,rows,total,next_cursor)
+                if forced_scope:
+                    result=result.model_copy(update={'degraded_code':'MEMORY_SCOPE_FORCED_CURRENT'})
         except asyncio.CancelledError: raise
         except Exception:
             result=ChatHistoryResult(status='unavailable',degraded_code='MEMORY_HISTORY_UNAVAILABLE')

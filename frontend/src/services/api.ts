@@ -5,6 +5,7 @@ import { consumeEvents, type RawEvent } from './sse.ts'
 import {checkMultiMetadata,MultiStreamState} from './multi.ts'
 import type {MultiAgentMessageMetadata,OrchestrationSummary,TaskSnapshot} from './multi.ts'
 import {memoryActivity,type MemoryActivity} from './memory.ts'
+import {checkV5,checkRoutingV2,V5StreamState,type MetadataV5,type RoutingV2,type AcademicMetadata} from './academic.ts'
 
 export const baseURL = import.meta.env?.VITE_API_BASE_URL ?? '/api/v1'
 export const api = axios.create({ baseURL, timeout: 15_000, headers: { 'Content-Type': 'application/json', 'X-Demo-User-Id': 'demo-user' } })
@@ -15,10 +16,10 @@ export type AgentId = 'general_agent'|'knowledge_agent'|'venue_agent'|'billing_a
 export interface RoutingSummary { schema_version:1; route_type:'single_agent'|'multi_agent'|'clarification'; intents:('general'|'knowledge'|'venue'|'billing')[]; target_agents:AgentId[]; reason_code:'simple_expression'|'single_intent'|'multiple_intents'|'ambiguous_intent'|'low_confidence'; source:'prefilter'|'llm'; elapsed_ms:number; context_version:number }
 export interface ExecutionSummary { agent_id:AgentId|null; effective_mode:'chat'|'knowledge'|'tools'|null; status:'pending'|'running'|'completed'|'failed'|'interrupted'|'skipped'; elapsed_ms:number|null; error_code:string|null }
 export interface AutoMessageMetadata { schema_version:2; answer_mode:'auto'; answer_status:'pending'|'answered'|'insufficient_evidence'|'needs_clarification'|'needs_split'|'pending_confirmation'; routing:RoutingSummary|null; execution:ExecutionSummary; knowledge:KnowledgeMetadata|null; preview_ids:string[] }
-export type ChatMetadata = KnowledgeMetadata | AutoMessageMetadata | MultiAgentMessageMetadata | PlannerMetadata
+export type ChatMetadata = KnowledgeMetadata | AutoMessageMetadata | MultiAgentMessageMetadata | PlannerMetadata | MetadataV5
 export function autoMetadata():AutoMessageMetadata { return {schema_version:2,answer_mode:'auto',answer_status:'pending',routing:null,execution:{agent_id:null,effective_mode:null,status:'pending',elapsed_ms:null,error_code:null},knowledge:null,preview_ids:[]} }
 export function knowledgeMetadata(metadata?:ChatMetadata|null):KnowledgeMetadata|null { return metadata?.answer_mode==='auto'?(metadata.schema_version!==2?null:metadata.knowledge):metadata??null }
-export interface ToolActivity { step_no?:number; task_id?:string|null; tool_call_id:string; tool_name:'list_venues'|'check_availability'|'list_bills'|'list_reservations'|'preview_reservation'|'preview_bill'|'unregistered'; status:'running'|'succeeded'|'failed'|'blocked'|'interrupted'; elapsed_ms:number; error_code:string|null; message:string }
+export interface ToolActivity { step_no?:number; task_id?:string|null; tool_call_id:string; tool_name:'list_venues'|'check_availability'|'list_bills'|'list_reservations'|'preview_reservation'|'preview_bill'|'search_papers'|'get_paper'|'unregistered'; status:'running'|'succeeded'|'failed'|'blocked'|'interrupted'; elapsed_ms:number; error_code:string|null; message:string }
 export type DegradedStep = 'rewrite_unavailable'|'bm25_unavailable'|'dense_unavailable'|'rerank_unavailable'
 export interface KnowledgeSource { source_id:string; document_id:string; version_id:string; version:number; chunk_id:string; title:string; heading_path:string[]; line_start:number|null; line_end:number|null; page_start:number|null; page_end:number|null; content_hash:string; excerpt:string; source_url:string|null }
 export interface KnowledgeMetadata { schema_version:number; answer_mode:'knowledge'; answer_status:'pending'|'answered'|'insufficient_evidence'; knowledge_base_revision:number; sources:KnowledgeSource[]; cited_source_ids:string[]; degraded_steps?:DegradedStep[] }
@@ -27,7 +28,7 @@ export interface ChatMessage { id: string; run_id?: string; role: 'user' | 'assi
 export interface Conversation { conversation_id: string; title: string; updated_at?: string; active_run_id?: string | null }
 export interface History { items: ChatMessage[]; has_more: boolean; next_before_seq: number | null }
 export interface RunSnapshot { run_id: string; conversation_id: string; status: MessageStatus | 'running'; user_message: ChatMessage; assistant_message: ChatMessage; error_code?: string; error_message?: string }
-export interface StreamEvent extends RawEvent { type: 'memory_status' | 'accepted' | 'routing_result' | 'agent_start' | 'retrieval_result' | 'message_delta' | 'tool_start' | 'tool_result' | 'error' | 'done' | 'orchestration_start' | 'round_start' | 'round_plan' | 'planner_review' | 'agent_step_start' | 'agent_step_result' | 'synthesis_start' | 'synthesis_result' | 'planning_start' | 'plan_result' | 'task_start' | 'task_retrieval_result' | 'task_result' | 'task_error'; request_id: string; run_id: string; conversation_id: string; event_seq: number; user_message_id?: string; assistant_message_id?: string; message_id?: string; content?: string; message?: string; code?: string; status?:string; knowledge_base_revision?:number; sources?:KnowledgeSource[]; answer_status?:AutoMessageMetadata['answer_status']|MultiAgentMessageMetadata['answer_status']; cited_source_ids?:string[]; degraded_steps?:DegradedStep[]; needs_clarification?:boolean; routing?:RoutingSummary; execution?:ExecutionSummary; preview_ids?:string[]; metadata_schema_version?:3|4; metadata?:PlannerMetadata; round_no?:number; step_no?:number; orchestration?:OrchestrationSummary; task?:TaskSnapshot; task_id?:string; agent_id?:AgentId; strategy?:string; decision?:OrchestrationSummary["plan_decision"]; reason_code?:string; tasks?:Pick<TaskSnapshot,"task_id"|"ordinal"|"intent"|"agent_id">[]; retrieval?:Record<string,unknown>;memory_activity?:MemoryActivity }
+export interface StreamEvent extends RawEvent { type: 'academic_result' | 'memory_status' | 'accepted' | 'routing_result' | 'agent_start' | 'retrieval_result' | 'message_delta' | 'tool_start' | 'tool_result' | 'error' | 'done' | 'orchestration_start' | 'round_start' | 'round_plan' | 'planner_review' | 'agent_step_start' | 'agent_step_result' | 'synthesis_start' | 'synthesis_result' | 'planning_start' | 'plan_result' | 'task_start' | 'task_retrieval_result' | 'task_result' | 'task_error'; request_id: string; run_id: string; conversation_id: string; event_seq: number; user_message_id?: string; assistant_message_id?: string; message_id?: string; content?: string; message?: string; code?: string; status?:string; knowledge_base_revision?:number; sources?:KnowledgeSource[]; answer_status?:AutoMessageMetadata['answer_status']|MultiAgentMessageMetadata['answer_status']; cited_source_ids?:string[]; degraded_steps?:DegradedStep[]; needs_clarification?:boolean; routing?:RoutingSummary|RoutingV2;academic?:AcademicMetadata; execution?:ExecutionSummary; preview_ids?:string[]; metadata_schema_version?:3|4|5; metadata?:PlannerMetadata|MetadataV5; round_no?:number; step_no?:number; orchestration?:OrchestrationSummary; task?:TaskSnapshot; task_id?:string; agent_id?:AgentId; strategy?:string; decision?:OrchestrationSummary["plan_decision"]; reason_code?:string; tasks?:Pick<TaskSnapshot,"task_id"|"ordinal"|"intent"|"agent_id">[]; retrieval?:Record<string,unknown>;memory_activity?:MemoryActivity }
 
 const agentModes:Record<AgentId,string>={general_agent:'chat',knowledge_agent:'knowledge',venue_agent:'tools',billing_agent:'tools'}
 export function checkRouting(value:unknown):asserts value is RoutingSummary {
@@ -68,6 +69,29 @@ function checkResult(agent:AgentId|null, status:unknown, previews:unknown, citat
 function checkMetadata(message:ChatMessage) {
   message.memory_activity?.forEach(memoryActivity)
   const m=message?.metadata
+  if(m?.schema_version===5&&m.answer_mode==='auto'){
+    checkV5(m)
+    if(message.status==='completed'&&(m.execution_kind==='single'?!['completed','skipped'].includes(m.state.execution.status):m.execution_kind==='planner_loop'?!m.state.termination:!['success','partial_success','skipped'].includes(m.state.orchestration.aggregate_status)))throw new Error('运行终态不一致。')
+    const allowed:Record<string,string[]>={academic_agent:['search_papers','get_paper'],venue_agent:['list_venues','check_availability','list_reservations','preview_reservation'],billing_agent:['list_bills','preview_bill']}
+    for(const call of message.tool_calls??[]){
+      toolActivity({...call})
+      let agent:string|null=null
+      if(m.execution_kind==='single'){
+        if(call.task_id!=null||call.step_no!=null)throw new Error('工具步骤归属无效。')
+        agent=m.state.agent_id
+      }else if(m.execution_kind==='planner_loop'){
+        const task=m.state.tasks.find(t=>t.assignment.task_id===call.task_id),step=task?.steps.find(s=>s.step_no===call.step_no)
+        if(!task||!step||step.action_kind!=='tool'||step.action_name!==call.tool_name)throw new Error('工具步骤归属无效。')
+        agent=task.assignment.agent_id
+      }else{
+        const task=m.state.orchestration.tasks.find(t=>t.task_id===call.task_id)
+        if(!task||call.step_no!=null)throw new Error('工具步骤归属无效。')
+        agent=task.agent_id
+      }
+      if(call.status==='succeeded'&&!allowed[agent??'']?.includes(call.tool_name))throw new Error('工具结果与能力不一致。')
+    }
+    return
+  }
   if(m?.answer_mode==='auto'&&m.schema_version===4){
     checkRouting(m.routing);checkPlannerMetadata(m)
     if(message.status==='completed'&&(!m.final_answer||!m.termination))throw new Error('多轮服务缺少最终结果。')
@@ -118,7 +142,7 @@ export class ApiError extends Error {
 export function toolActivity(event:Record<string,unknown>): ToolActivity {
   if(event.task_id!==undefined&&event.task_id!==null&&!(event.step_no!==undefined?/^t[1-8]$/:/^t[1-4]$/).test(String(event.task_id)))throw new Error('工具任务归属无效。')
   if (typeof event.tool_call_id!=='string' || !event.tool_call_id || event.tool_call_id.length>128
-    || !['list_venues','check_availability','list_bills','list_reservations','preview_reservation','preview_bill','unregistered'].includes(String(event.tool_name))
+    || !['list_venues','check_availability','list_bills','list_reservations','preview_reservation','preview_bill','search_papers','get_paper','unregistered'].includes(String(event.tool_name))
     || !['running','succeeded','failed','blocked','interrupted'].includes(String(event.status))
     || !Number.isInteger(event.elapsed_ms) || Number(event.elapsed_ms)<0
     || (event.error_code!==null && typeof event.error_code!=='string') || typeof event.message!=='string') throw new Error('工具状态格式无效。')
@@ -169,19 +193,28 @@ export async function streamChat(conversationId: string, clientRequestId: string
   if (!response.ok) await checked(response)
   if (!response.body) throw new Error('聊天服务没有返回数据。')
   let terminal = false
-  let accepted=false, routing:RoutingSummary|undefined, execution:ExecutionSummary|undefined, retrieved=false
+  let accepted=false, routing:RoutingSummary|RoutingV2|undefined, execution:ExecutionSummary|undefined, retrieved=false
   let sourceIds:string[]=[]
   let multi:MultiStreamState|undefined
   let planner:PlannerStreamState|undefined
+  let v5:V5StreamState|undefined
   await consumeEvents(response.body, raw => {
     const event = raw as StreamEvent
     const plannerTypes=['orchestration_start','round_start','round_plan','planner_review','agent_step_start','agent_step_result','synthesis_start','synthesis_result']
     const multiTypes=['planning_start','plan_result','task_start','task_retrieval_result','task_result','task_error']
-    if (!['memory_status', 'accepted', 'routing_result', 'agent_start', 'retrieval_result', 'message_delta', 'tool_start', 'tool_result', 'error', 'done',...multiTypes,...plannerTypes].includes(event.type)
+    if (!['academic_result','memory_status', 'accepted', 'routing_result', 'agent_start', 'retrieval_result', 'message_delta', 'tool_start', 'tool_result', 'error', 'done',...multiTypes,...plannerTypes].includes(event.type)
       || typeof event.run_id !== 'string' || typeof event.conversation_id !== 'string'
       || !Number.isInteger(event.event_seq)) throw new Error('聊天事件格式无效。')
     if (terminal) throw new Error('聊天终止后收到额外事件。')
     if(event.type==='memory_status'){if(!accepted)throw new Error('Invalid memory activity');memoryActivity(event.memory_activity);onEvent(event);return}
+    if(event.type==='routing_result'&&event.routing?.schema_version===2){
+      if(answerMode!=='auto'||!accepted||routing)throw new Error('路由状态无效。')
+      checkRoutingV2(event.routing);routing=event.routing;v5=new V5StreamState(event.routing);onEvent(event);return
+    }
+    if(v5){
+      if(event.type==='tool_start'||event.type==='tool_result')toolActivity(event)
+      v5.consume(event);terminal=event.type==='done'||event.type==='error';onEvent(event);return
+    }
     if(event.type==='orchestration_start'){
       if(answerMode!=='auto'||!accepted||routing?.route_type!=='multi_agent'||multi||planner||event.strategy!=='planner_loop')throw new Error('多轮服务开始无效。')
       planner=new PlannerStreamState(routing)
@@ -193,7 +226,7 @@ export async function streamChat(conversationId: string, clientRequestId: string
     if(plannerTypes.includes(event.type))throw new Error('多轮事件缺少开始状态。')
     if(event.type==='planning_start'){
       if(answerMode!=='auto'||!accepted||routing?.route_type!=='multi_agent'||multi||event.strategy!=='independent_parallel')throw new Error('规划开始状态无效。')
-      multi=new MultiStreamState(routing);onEvent(event);return
+      multi=new MultiStreamState(routing as RoutingSummary);onEvent(event);return
     }
     if(multi){
       if(event.type==='tool_start'||event.type==='tool_result')toolActivity(event)

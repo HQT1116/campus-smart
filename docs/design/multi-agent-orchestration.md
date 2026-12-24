@@ -1,5 +1,7 @@
 # 多 Agent 任务规划、并行执行与结果汇总
 
+2026-12-21 MCP/学术增量已实现、默认关闭：academic可作为M1原4任务之一，五目标needs_split零执行；M2a新v5支持第五目标，保持每批4/总8/并发2等预算。学术上游失败保留其他成功结果/预览；旧v3/v4保持独立严格解析。 见 [实施记录](../implementation-mcp.md)、[MCP设计](mcp-tools.md) 和 [学术设计](academic-agent.md)。下文原阶段范围保持历史含义。
+
 本文保留M1契约：MULTI_AGENT_ENABLED=true且PLANNER_LOOP_ENABLED=false时选择M1；两者true时使用 [M2a](planner-react-orchestration.md)，支持跨批依赖但不支持同批任意DAG。120/150秒为默认值，本机当前300/330秒；状态见 [交接](../HANDOFF.md)。
 
 2026-12-17 设计衔接：本文保留**已实现 M1**的一次规划/确定性汇总契约。用户新确认的Planner规划→子Agent ReAct→结构化结果→Planner评估/合并/有界重规划，已单独细化为 [M2a技术设计](planner-react-orchestration.md) 和 [实施计划](../superpowers/plans/2026-12-17-planner-react-orchestration.md)，M2a代码已实现并默认关闭，见 [实施记录](../implementation-planner-react.md)。本文后段M2方向以新文档为准；同批复杂DAG和同域多笔预览归M2b，不与M2a混称已实现。

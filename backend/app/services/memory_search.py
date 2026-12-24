@@ -8,6 +8,7 @@ from app.core.errors import AppError
 from app.schemas.memory import (MemorySearchResult,MemorySearchArgs,RecallAdapter,RecallRequest,
     MemorySourceArgs,MemorySource,MemorySourceResult,SourceMessage,ChatHistoryResult)
 from app.services.run_budget import current_budget,current_memory_emit
+from app.services.memory_scope import enforce_scope
 
 
 async def publish(activity):
@@ -31,6 +32,9 @@ class MemorySearchService:
         # Authorization precedes quotas, embedding and any index access.
         await self.repo.chat.state(context.user_id,context.conversation_id)
         args=MemorySearchArgs.model_validate(args)
+        effective_scope, forced_scope = enforce_scope(args.scope, context.message)
+        if effective_scope != args.scope:
+            args = args.model_copy(update={'scope': effective_scope})
         if not self.settings.three_level_memory_enabled or prepared.memory_policy!='three_level_v1':
             return MemorySearchResult(status='unavailable',mode=args.mode,degraded_code='MEMORY_DISABLED')
         budget=current_budget.get()
@@ -44,16 +48,42 @@ class MemorySearchService:
                         if 'episodic' in args.kinds else [])
                 else:
                     vectors=await self.embedding.embed([args.query])
-                    candidates=await self.vector.query(vectors[0],self.repo.owner_key(context.user_id),args.kinds,min(12,self.settings.memory_search_candidates))
+                    try:
+                        candidates=await self.vector.query(vectors[0],self.repo.owner_key(context.user_id),args.kinds,
+                            min(12,self.settings.memory_search_candidates),
+                            context.conversation_id if args.scope=='current_conversation' else None)
+                    except TypeError:
+                        # Compatibility with older injected vector adapters.
+                        candidates=await self.vector.query(vectors[0],self.repo.owner_key(context.user_id),args.kinds,
+                            min(12,self.settings.memory_search_candidates))
+                    # Older private indexes do not have the source conversation
+                    # metadata. Requerying the owner-scoped candidates preserves
+                    # compatibility; SQL remains the final scope authority.
+                    if args.scope=='current_conversation' and not candidates:
+                        candidates=await self.vector.query(vectors[0],self.repo.owner_key(context.user_id),args.kinds,
+                            min(12,self.settings.memory_search_candidates))
                     candidates=sorted((r for r in candidates if r['distance']<=self.settings.memory_max_cosine_distance),key=lambda r:r['distance'])
                     hits=await self.repo.resolve_hits(context.user_id,candidates,prepared.user_memory_revision)
+                    if args.scope=='current_conversation':
+                        hits=[h for h in hits if h.source_conversation_id==context.conversation_id]
+                        # An older injected/index implementation may ignore the
+                        # source filter. Retry only when it produced no current
+                        # hit; SQL ownership and conversation filtering remain
+                        # authoritative below.
+                        if not hits:
+                            fallback=await self.vector.query(vectors[0],self.repo.owner_key(context.user_id),args.kinds,
+                                min(12,self.settings.memory_search_candidates))
+                            fallback=sorted((r for r in fallback if r['distance']<=self.settings.memory_max_cosine_distance),key=lambda r:r['distance'])
+                            hits=[h for h in await self.repo.resolve_hits(context.user_id,fallback,prepared.user_memory_revision)
+                                if h.source_conversation_id==context.conversation_id]
                 items=[];counter=Utf8TokenCounter()
                 for hit in hits:
                     trial=items+[hit]
                     if counter.count_text(''.join(h.model_dump_json() for h in trial))>self.settings.memory_search_max_tokens: continue
                     items=trial
                     if len(items)>=min(args.top_k,self.settings.memory_search_top_k): break
-                result=MemorySearchResult(status='matched' if items else 'empty',mode=args.mode,items=items)
+                result=MemorySearchResult(status='matched' if items else 'empty',mode=args.mode,items=items,
+                    degraded_code='MEMORY_SCOPE_FORCED_CURRENT' if forced_scope else None)
         except asyncio.CancelledError: raise
         except Exception as error:
             code=error.code if isinstance(error,AppError) else 'MEMORY_SEARCH_UNAVAILABLE'

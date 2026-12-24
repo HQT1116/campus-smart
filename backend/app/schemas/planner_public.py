@@ -3,6 +3,15 @@ from copy import deepcopy
 
 
 def public_metadata(value):
+    if value and value.get('schema_version')==5:
+        value=deepcopy(value)
+        if value['execution_kind']=='planner_loop':
+            state=value['state']
+            state['schema_version']=4
+            state=public_metadata(state)
+            state['schema_version']=5
+            value['state']=state
+        return value
     if not value or value.get('schema_version')!=4: return value
     value=deepcopy(value)
     for task in value['tasks']:

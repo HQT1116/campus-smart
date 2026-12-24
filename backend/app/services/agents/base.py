@@ -16,7 +16,7 @@ class AgentRegistry:
     def __init__(self, agents):
         registry = {}
         for agent in agents:
-            if agent.agent_id not in EFFECTIVE_MODES or agent.agent_id in registry:
+            if agent.agent_id not in {*EFFECTIVE_MODES,'academic_agent'} or agent.agent_id in registry:
                 raise ValueError('Invalid or duplicate agent')
             registry[agent.agent_id] = agent
         self._agents = MappingProxyType(registry)

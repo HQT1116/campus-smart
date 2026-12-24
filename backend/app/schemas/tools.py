@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 ToolName = Literal['list_venues', 'check_availability', 'list_bills', 'list_reservations',
-                   'preview_reservation', 'preview_bill', 'unregistered']
+                   'preview_reservation', 'preview_bill', 'search_papers', 'get_paper', 'unregistered']
 ToolStatus = Literal['running', 'succeeded', 'failed', 'blocked', 'interrupted']
 
 

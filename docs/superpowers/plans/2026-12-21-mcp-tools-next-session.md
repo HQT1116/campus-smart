@@ -1,6 +1,6 @@
 # MCP工具下一会话准备计划
 
-状态：2026-12-21用户选定的下一模块；仅整理交接，MCP设计、依赖选择与实现尚未开始。用户决定记忆保持当前能力，不将检索质量/性能优化并入本阶段。此文件不代表已经选定SDK、传输协议、远程端点或首批工具。
+**接续状态（2026-12-21）：本准备阶段已完成，当前执行入口改为 [开发总计划](2026-12-21-mcp-tools.md)。** 用户已明确四领域Server、应用内网关与academic_agent，学术首版检索/摘要阅读/对比；[MCP设计](../../design/mcp-tools.md)和[学术设计](../../design/academic-agent.md)已整理。下方保留准备时的代码入口和清单，不把旧“待确认”当成仍需询问的事项；当前应用实现与SDK锁定已完成，实际验证和启动见 [实施记录](../../implementation-mcp.md)；下方准备清单保留历史含义。
 
 ## 新会话先读
 
@@ -18,16 +18,18 @@
 | 业务服务与确认 | [services/workflow.py](../../../backend/app/services/workflow.py)、[adapters/business.py](../../../backend/app/adapters/business.py)、[api/demo.py](../../../backend/app/api/demo.py) | 领域逻辑已有；写入先预览、独立HTTP明确确认和幂等，MCP不能绕过 |
 | 审计/展示 | [repositories/tools.py](../../../backend/app/repositories/tools.py)、[repositories/agent_steps.py](../../../backend/app/repositories/agent_steps.py)、[schemas/planner_public.py](../../../backend/app/schemas/planner_public.py) | 状态/耗时/安全摘要；保持SSE与GET恢复，不能泄漏私人正文 |
 | 装配与生命周期 | [main.py](../../../backend/app/main.py)、[core/config.py](../../../backend/app/core/config.py) | 现有依赖注入、启动关闭与Settings |
-| RAG/记忆服务 | [services/rag.py](../../../backend/app/services/rag.py)、[services/memory_search.py](../../../backend/app/services/memory_search.py) | 应用内能力；尚无MCP客户端/服务端、协议发现或传输 |
+| RAG/记忆服务 | [services/rag.py](../../../backend/app/services/rag.py)、[services/memory_search.py](../../../backend/app/services/memory_search.py) | 该表是准备阶段快照；后续已接入 knowledge/academic MCP Server、官方 Client 与 ToolGateway，当前状态见实施记录 |
 
-## 实施顺序与待确认设计
+## 原准备清单与当前接续
 
-- [ ] 核对用户意图及首批工具：把现有能力提供为MCP Server、由平台作为MCP Client接入外部工具，或两者；不能仅凭“做MCP”擅自选定方向/额外业务。结合新会话指令决定，不重复询问已明确事项。
-- [ ] 确定进程/部署边界、所选SDK与版本、stdio或HTTP等传输方式、工具发现与静态准入映射、资源权限和错误协议；查阅当时适用的官方资料。优先复用现有服务，MCP层承担协议转换。
-- [ ] 更新PRD并编写docs/design/mcp-tools.md和细化实施计划，明确身份可信来源、允许工具/参数/结果类型、超时/并发/预算、取消、只读重试与写入幂等、审计与输出大小、配置/生命周期及验收。当前尚无该设计文档，不把此准备计划作为已批准的最终接口。
-- [ ] 新增失败测试覆盖发现/调用正常路径、未知工具/非法参数、身份与资源越权、连接/外部失败、超时/取消、输出限额、预算、写入无无条件重试及审计；再实现适配器并接入已有执行器。
-- [ ] 验证真实MCP协议与可控测试端的集成链路、应用服务结果、Agent权限/预算与安全SSE/历史恢复，明确该测试与真实付费业务验收的区别。
-- [ ] 运行后端全量、前端测试及构建；按变化检查配置/迁移/部署；写实际命令、结果、限制与启用方式，更新HANDOFF/ROADMAP。
+以下前两项方向/协议已由本轮设计明确，SDK精确版本锁定留在A1兼容检查；第三项文档已完成。后续代码与验收以新A/B/C子计划复选框为准。
+
+- [x] 核对用户意图及首批工具：四领域Server供平台Client调用，首批九工具；独立学术Agent做摘要范围。
+- [x] 明确四独立领域入口/进程、Streamable HTTP、官方SDK方向、静态准入、资源权限和错误协议；SDK版本兼容检查已在后续 A1 完成并锁定。
+- [x] 更新PRD、MCP/学术设计及三份子计划，明确传输、身份、Schema、权限/缓存/预算/审计、预览恢复和版本兼容。文档完成不等于功能实现。
+- [x] 已新增失败测试覆盖发现/调用正常路径、未知工具/非法参数、身份与资源越权、连接/外部失败、超时/取消、输出限额、预算、写入无无条件重试及审计；适配器已实现并接入已有执行器。
+- [x] 已验证可控 TCP/Redis 回环、MCP 协议、应用服务结果、Agent 权限/预算与安全 SSE/历史恢复；真实供应商和浏览器验收仍单列。
+- [x] 已运行后端全量、前端测试及构建，并更新实施记录、HANDOFF/ROADMAP；当前最终数字以总计划和实施记录为准。
 
 ## 延续约束
 

@@ -77,7 +77,7 @@ def create_app(settings=None, llm=None, cache=None, rag=None, intent_classifier=
     if settings.rag_enabled:
         from app.repositories.knowledge import KnowledgeRepository
         knowledge_repo = KnowledgeRepository(database, settings)
-        if rag is None:
+        if rag is None and not settings.mcp_enabled:
             from app.adapters.embedding import OpenAIEmbedding
             from app.adapters.vector import ChromaVectorStore
             from app.services.rag import RagService
@@ -92,29 +92,51 @@ def create_app(settings=None, llm=None, cache=None, rag=None, intent_classifier=
     tool_repo = ToolRepository(database, repo)
     business = BusinessQueryService(SQLBusinessAdapter(database))
     workflow = BusinessWorkflowService(BusinessRepository(database, repo))
-    executor = ToolExecutor(business, tool_repo, settings, workflow=workflow)
+    gateway = None
+    if settings.mcp_enabled:
+        from app.bootstrap.mcp import build_gateway
+        gateway = build_gateway(settings, tool_repo)
+        if settings.rag_enabled and rag is None:
+            from app.adapters.remote_rag import RemoteRagService
+            rag = RemoteRagService(gateway, settings)
+    executor = ToolExecutor(business, tool_repo, settings, workflow=workflow, gateway=gateway)
     agent = AgentService(model, executor, settings) if settings.agent_enabled else None
+    from app.adapters.agent_runtime import StructuredAgentModel
+    structured=StructuredAgentModel(model)
+    from app.services.academic_runtime import AcademicRuntime
+    from app.services.agents.academic import AcademicAgent
     if agent: agent.memory=memory;agent.memory_consumer='tools_agent'
     registry = agent_registry if agent_registry is not None else AgentRegistry([
         GeneralAgent(memory, model, settings), KnowledgeAgent(memory, rag, model, settings),
         *[BusinessAgent(identity, memory, AgentService(model, executor, settings, specialist_policy(identity)), settings)
-          for identity in ('venue_agent','billing_agent')]])
+          for identity in ('venue_agent','billing_agent')],
+        *([AcademicAgent(AcademicRuntime(action_model or structured,gateway,settings=settings,memory=memory))] if settings.academic_enabled else [])])
     dispatcher=SingleAgentDispatcher(registry,repo)
     if agent_registry is None:
         for identity in ('venue_agent','billing_agent'):
             specialist=registry.get(identity)
             specialist.agent.memory=memory;specialist.agent.memory_consumer=identity
-    planner=PlannerService(planner_model if planner_model is not None else model,settings)
+    Planner=PlannerService
+    Orchestrator=MultiAgentOrchestrator
+    if settings.academic_enabled:
+        from app.services.planner_v5 import PlannerService as Planner
+        from app.services.orchestration_v5 import MultiAgentOrchestrator as Orchestrator
+    planner=Planner(planner_model if planner_model is not None else model,settings)
     planner.memory=memory
-    orchestrator=MultiAgentOrchestrator(planner,dispatcher.executor,memory,repo,settings,tool_repo)
+    orchestrator=Orchestrator(planner,dispatcher.executor,memory,repo,settings,tool_repo)
     from app.adapters.agent_runtime import StructuredAgentModel
     from app.repositories.agent_steps import AgentStepRepository
     from app.services.react_runtime import ReActRuntime
     from app.services.planner_loop import PlannerLoopService
     from app.services.planner_loop_orchestration import PlannerLoopOrchestrator
+    if settings.academic_enabled:
+        from app.services.react_runtime_v5 import ReActRuntime
+        from app.services.planner_loop_v5 import PlannerLoopService
+        from app.services.planner_loop_orchestration_v5 import PlannerLoopOrchestrator
     structured=StructuredAgentModel(model)
     step_repo=AgentStepRepository(database,repo)
     runtime=ReActRuntime(action_model or structured,executor,rag,step_repo,repo,settings,memory_search=search)
+    if settings.academic_enabled: runtime.memory=memory
     loop_planner=PlannerLoopService(planner_loop_model or structured,settings)
     loop_planner.memory=memory
     loop=PlannerLoopOrchestrator(loop_planner,runtime,
@@ -152,6 +174,9 @@ def create_app(settings=None, llm=None, cache=None, rag=None, intent_classifier=
             with contextlib.suppress(asyncio.CancelledError):
                 await recovery
             await chat.close()
+            if gateway:
+                await gateway.client.close()
+                await gateway.store.close()
             await cache.close()
             if model and hasattr(model, "close"):
                 await model.close()
@@ -175,6 +200,7 @@ def create_app(settings=None, llm=None, cache=None, rag=None, intent_classifier=
     app.state.tool_repo = tool_repo
     app.state.business, app.state.workflow = business, workflow
     app.state.tool_executor = executor
+    app.state.tool_gateway = gateway
     app.state.step_repo = step_repo
     app.state.memory_repo,app.state.memory_compaction=memory_repo,compaction
     app.state.memory_management=management

@@ -19,6 +19,16 @@ test('memory panel loads, edits, reuses retry key and displays errors without lo
   await state.forget();assert.equal(state.selected,null)
 })
 
+test('memory panel passes the selected conversation when loading records',async()=>{
+  const calls:string[]=[]
+  const state=new MemoryPanelState({
+    list:async(_page:number,conversationId?:string)=>{calls.push(conversationId??'none');return {items:[],total:0,page:1,page_size:20}},
+    detail:async()=>({} as any),edit:async()=>({} as any),remove:async()=>({})
+  })
+  await state.load(1,'conversation-a'); await state.load(1,'conversation-b')
+  assert.deepEqual(calls,['conversation-a','conversation-b'])
+})
+
 test('memory activity rejects private content and malformed status',()=>{
   const activity={activity_id:'a',operation:'search',consumer_id:'planner',status:'empty',result_count:0,elapsed_ms:4,error_code:null}
   assert.equal(memoryActivity(activity).status,'empty')

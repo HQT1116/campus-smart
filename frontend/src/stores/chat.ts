@@ -3,6 +3,7 @@ import {checkPlannerMetadata} from '../services/plannerLoop.ts'
 import { defineStore } from 'pinia'
 import {initialMulti,queuedTask,checkMultiMetadata} from '../services/multi.ts'
 import {memoryActivity} from '../services/memory.ts'
+import {V5StreamState,type RoutingV2} from '../services/academic.ts'
 import { ApiError, createConversation, listConversations, getHistory, getRun, streamChat, toolActivity, autoMetadata, knowledgeMetadata, type KnowledgeMetadata, type ChatMessage, type Conversation, type AnswerMode } from '../services/api.ts'
 
 export const useChatStore = defineStore('chat', () => {
@@ -95,6 +96,7 @@ export const useChatStore = defineStore('chat', () => {
       messages.value.push({ id: userId, role: 'user', content: text, status: 'pending' }, { id: assistantId, role: 'assistant', content: '', status: 'pending' })
       controller = new AbortController()
       let sequence = 0
+      let v5:V5StreamState|undefined
       await streamChat(cid, crypto.randomUUID(), text, event => {
         if (ticket !== generation || cid !== conversationId.value || event.conversation_id !== cid) return
         if (runId && event.run_id !== runId) throw new Error('聊天运行编号不一致。')
@@ -118,6 +120,22 @@ export const useChatStore = defineStore('chat', () => {
           if(index<0)a.memory_activity.push(activity);else a.memory_activity[index]=activity
           return
         }
+        if(event.type==='routing_result'&&event.routing?.schema_version===2){
+          if(!a)throw new Error('路由没有对应消息。')
+          v5=new V5StreamState(event.routing);a.metadata=v5.metadata;return
+        }
+        if(v5){
+          v5.consume(event);if(a)a.metadata=structuredClone(v5.metadata)
+          if(a&&(event.type==='tool_start'||event.type==='tool_result')){
+            const activity=toolActivity(event);a.tool_calls??=[]
+            const index=a.tool_calls.findIndex(c=>c.tool_call_id===activity.tool_call_id)
+            if(index<0)a.tool_calls.push(activity);else a.tool_calls[index]=activity
+          }
+          if(a&&event.type==='message_delta'){a.content+=event.content;a.status='streaming'}
+          if(a&&event.type==='done')a.status='completed'
+          if(event.type==='error'){if(a)a.status='failed';error.value=event.message??'处理失败';throw new Error(error.value)}
+          return
+        }
         if(event.metadata_schema_version===4||event.metadata?.schema_version===4){
           if(!a)throw new Error('多轮状态没有对应消息。')
           checkPlannerMetadata(event.metadata);a.metadata=event.metadata
@@ -132,7 +150,7 @@ export const useChatStore = defineStore('chat', () => {
           a.metadata.execution=event.execution!
         }
         if(event.type==='planning_start'){
-          if(!a||a.metadata?.answer_mode!=='auto'||!a.metadata.routing)throw new Error('规划没有对应消息。')
+          if(!a||a.metadata?.answer_mode!=='auto'||!a.metadata.routing||a.metadata.schema_version===5)throw new Error('规划没有对应消息。')
           a.metadata=initialMulti(a.metadata.routing)
         }
         if(a?.metadata?.answer_mode==='auto'&&a.metadata.schema_version===3){

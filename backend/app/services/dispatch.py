@@ -17,12 +17,17 @@ class AgentExecutor:
         self.registry, self.repo = registry, repo
 
     async def stream(self, context, agent_id, *, task_context=None):
+        event_adapter=AGENT_EVENT
+        allowed_tools=AGENT_TOOLS
+        if agent_id=='academic_agent':
+            from app.schemas.agent_v5 import AGENT_EVENT as event_adapter,AGENT_TOOLS as allowed_tools
         if task_context and task_context.task.agent_id!=agent_id:
             raise invalid()
         agent = self.registry.get(agent_id)
         await self.repo.assert_live(context.user_id, context.conversation_id, context.run_id)
         source = agent.stream(context,task_context=task_context) if task_context else agent.stream(context)
         completed, text, retrieval, tools = False, '', None, {}
+        academic=None
         try:
             while True:
                 remaining = context.deadline - monotonic()
@@ -33,7 +38,7 @@ class AgentExecutor:
                 except StopAsyncIteration:
                     break
                 try:
-                    event = AGENT_EVENT.validate_python(raw.model_dump() if hasattr(raw, 'model_dump') else raw)
+                    event = event_adapter.validate_python(raw.model_dump() if hasattr(raw, 'model_dump') else raw)
                 except (ValidationError, ValueError, TypeError):
                     raise invalid() from None
                 if completed:
@@ -46,12 +51,15 @@ class AgentExecutor:
                     if agent_id != 'knowledge_agent' or retrieval is not None or text:
                         raise invalid()
                     retrieval = event
+                elif event.kind=='academic_result':
+                    if agent_id!='academic_agent' or academic is not None or text: raise invalid()
+                    academic=event.academic
                 elif event.kind in ('tool_start','tool_result'):
                     activity = event.activity
                     if activity.task_id != (task_context.task.task_id if task_context else None):
                         raise invalid()
                     # Blocked unknown calls are legitimate failure audit events, never capabilities.
-                    if agent_id not in ('venue_agent','billing_agent'):
+                    if agent_id not in ('venue_agent','billing_agent','academic_agent'):
                         raise invalid()
                     key = activity.tool_call_id
                     if event.kind == 'tool_start':
@@ -62,7 +70,7 @@ class AgentExecutor:
                         raise invalid()
                     else:
                         tools[key] = activity
-                        if activity.status == 'succeeded' and activity.tool_name not in AGENT_TOOLS[agent_id]:
+                        if activity.status == 'succeeded' and activity.tool_name not in allowed_tools[agent_id]:
                             raise invalid()
                 else:
                     result = event.result
@@ -74,6 +82,9 @@ class AgentExecutor:
                         valid = {s.source_id for s in retrieval.sources}
                         if not set(result.cited_source_ids) <= valid or (result.answer_status == 'answered' and not result.cited_source_ids):
                             raise invalid()
+                    if agent_id=='academic_agent':
+                        if academic is None or not set(result.cited_source_ids)<={s.source_id for s in academic.sources}: raise invalid()
+                        if result.answer_status=='answered' and not result.cited_source_ids: raise invalid()
                     if result.preview_ids:
                         await self.repo.validate_agent_previews(context.user_id, context.conversation_id,
                             context.run_id, agent_id, result.preview_ids, list(tools),

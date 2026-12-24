@@ -50,6 +50,7 @@ class MemorySearchArgs(FrozenModel):
     mode: Literal['semantic','conversation_start'] = 'semantic'
     kinds: list[MemoryKind] = Field(default_factory=lambda:['episodic','preference'],min_length=1,max_length=2)
     top_k: int = Field(default=3,ge=1,le=3)
+    scope: Literal['current_conversation','all_conversations'] = 'current_conversation'
 
     @model_validator(mode='after')
     def valid_query(self):

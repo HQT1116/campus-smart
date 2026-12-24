@@ -37,15 +37,15 @@ $env:PYTHONUTF8='1'
 & 'D:/condaenv/campus-smart/python.exe' -s -m app.cli.memory process-profiles --user-id demo-user --limit 1 --reset-blocked
 ~~~
 
-可在工作台“我的长期记忆”中查看/编辑/删除画像，也可GET /api/v1/memories?kind=preference。第五批形成任务不保证必有画像；无稳定新增信息时返回空、时间/模型额度不足时延期。新类别以key显示，不自动翻译类别名。原有暂存变更保留，无提交/推送、真实.env/现有库/索引写入或服务重启。MCP继续作为下一模块，检索质量/规模优化暂缓。下方均为此前阶段证据。
+可在工作台“我的长期记忆”中查看/编辑/删除画像，也可GET /api/v1/memories?kind=preference。第五批形成任务不保证必有画像；无稳定新增信息时返回空、时间/模型额度不足时延期。新类别以key显示，不自动翻译类别名。原有暂存变更保留，无提交/推送、真实.env/现有库/索引写入或服务重启。MCP 已在后续增量实现，检索质量/规模优化暂缓。下方均为此前阶段证据。当前 MCP 状态见 implementation-mcp.md。
 
 首次实现：2026-12-17；最近更新：2026-12-21。按 [技术方案](design/three-level-memory.md) 和 [开发计划](superpowers/plans/2026-12-17-three-level-memory.md) 实现；用户追加“画像可以为空，与已有偏好一致不必重复写入”已纳入模型提示、服务端去重和回归。
 
 ## 2026-12-21 阶段收尾与MCP交接
 
-用户选择记忆保持当前实现，下一会话做MCP工具。本轮仅核对并同步技术文档、计划、历史入口和HANDOFF，没有新增/修改应用行为；对照表、修正和已知限制见 [收尾核查](audit-memory-handoff-2026-12-21.md)，后续见 [MCP准备计划](superpowers/plans/2026-12-21-mcp-tools-next-session.md)。通用检索质量/性能优化暂缓，不作为MCP前置任务；MCP尚未设计/实现。
+用户选择记忆保持当前实现，随后已完成四领域 MCP 与 academic Agent。本节只记录记忆阶段收尾，不新增/修改应用行为；对照表、修正和已知限制见 [收尾核查](audit-memory-handoff-2026-12-21.md)，当前 MCP 实现、计划与验证见 [MCP实施记录](implementation-mcp.md) 和 [总计划](superpowers/plans/2026-12-21-mcp-tools.md)。通用检索质量/性能优化暂缓，不作为 MCP 前置任务。
 
-本轮重新运行完整后端命令（PYTHONUTF8=1，D:/condaenv/campus-smart/python.exe -s -m pytest backend/tests -q --tb=short -rs --basetemp=C:/codex-memory-tests/handoff-final-20261221），**711 passed、8 skipped、12 warnings，207.29秒**；frontend分别npm test（**50 passed**）及npm run build（vue-tsc/Vite通过，既有大chunk提示）。docker compose config -q及backend目录alembic heads通过，源码head仍0007。8项跳过/12项警告原因与下节相同；最新文档链接/diff核对见收尾核查。本轮未重新连接现有MySQL/Redis、修改真实.env/数据/索引、重启、调用付费模型或提交，实际模型质量/浏览器/规模性能未新增验收。
+本轮重新运行完整后端命令（PYTHONUTF8=1，D:/condaenv/campus-smart/python.exe -s -m pytest backend/tests -q --tb=short -rs --basetemp=C:/codex-memory-tests/handoff-final-20261221），**711 passed、8 skipped、12 warnings，207.29秒**；frontend分别npm test（**50 passed**）及npm run build（vue-tsc/Vite通过，既有大chunk提示）。docker compose config -q及backend目录alembic heads通过；这是记忆阶段历史验证，当前源码 head 已由后续画像增量更新为 0008_profile_memory。8项跳过/12项警告原因与下节相同；最新文档链接/diff核对见收尾核查。本轮未重新连接现有MySQL/Redis、修改真实.env/数据/索引、重启、调用付费模型或提交，实际模型质量/浏览器/规模性能未新增验收。
 
 ## 2026-12-21 统一记忆检索工具
 
@@ -86,13 +86,13 @@ git -c core.safecrlf=false diff --check
 
 结果：**后端711 passed、8 skipped、12 warnings，202.50秒；前端npm test 50 passed；npm run build的vue-tsc/Vite构建通过。Compose配置、diff及15份文档本地链接检查通过。** 8项跳过为未配置独立TEST_MYSQL_URL/TEST_REDIS_URL/TEST_MYSQL_MIGRATION_URL（7）和Windows符号链接权限（1）；警告为既有非法Embedding负面测试Pydantic提示（1）与Chroma旧Embedding配置弃用提示（11）。前端保留既有大chunk提示。最终全量后只同步文档和验证记录。
 
-本轮无新增依赖/HTTP/数据库结构，Alembic head仍0007；未修改真实.env、现有数据库/索引、重启后端、重建容器或调用付费LLM/Embedding。模型替身证明参数和数据链路，不证明真实LLM决策/分类质量；未新增真实MySQL性能、浏览器端到端或无限长会话全量覆盖承诺。字面SQL查询可能扫描本人消息，受工具超时限制；步骤/额度/上下文有限，不能覆盖时必须说明部分范围。语义仅既有情景/偏好向量与情景来源展开，未归档原文可用关键词/时间/list读取。
+本轮（统一记忆检索阶段）无新增依赖/HTTP/数据库结构；当时 Alembic head 为 0007。后续画像增量已将源码 head 更新为 0008_profile_memory；未修改真实.env、现有数据库/索引、重启后端、重建容器或调用付费LLM/Embedding。模型替身证明参数和数据链路，不证明真实LLM决策/分类质量；未新增真实MySQL性能、浏览器端到端或无限长会话全量覆盖承诺。字面SQL查询可能扫描本人消息，受工具超时限制；步骤/额度/上下文有限，不能覆盖时必须说明部分范围。语义仅既有情景/偏好向量与情景来源展开，未归档原文可用关键词/时间/list读取。
 
 ## 2026-12-21 通用关键词、时间及批量原始历史查询
 
 用户澄清“首问只是例子”，实际需要关键词/时间匹配、列出问过的问题及总结当前会话全部问题类型。已先更新PRD与 [技术方案6.6](design/three-level-memory.md#66-通用原始对话条件查询2026-12-21-范围修正)，再新增失败测试和实现。原先conversation_start作为兼容保留，模型优先按通用条件/顺序查询，不把关键词强制规则或语义top-k当作全量查询。
 
-新增ChatHistoryArgs/ChatHistoryResult、MemoryRepository.history_page、ChatHistoryService及MemorySearchService.query_history。按服务端用户及会话授权，SQL同时校验Conversation/ChatRun归属、消息/run completed、固定快照及排除当前run；含归档与未归档聊天。关键词最多5项，每项最多80字符，字面子串all/any匹配，英文字母不区分大小写且百分号/下划线转义；时间须带时区并转UTC，区间左闭右开。默认当前会话、role=user、asc、每页20条（最大50）；scope=all_conversations仅本人。按时间/会话/seq/id键集分页，游标绑定当前用户/会话/父run/消费者/规范化条件及快照，无任意SQL/身份/消息ID参数。
+新增ChatHistoryArgs/ChatHistoryResult、MemoryRepository.history_page、ChatHistoryService及MemorySearchService.query_history。按服务端用户及会话授权，SQL同时校验Conversation/ChatRun归属、消息/run completed、固定快照及排除当前run；含归档与未归档聊天。关键词最多5项，每项最多80字符，字面子串all/any匹配，英文字母不区分大小写且百分号/下划线转义；时间须带时区并转UTC，区间左闭右开。默认当前会话、role=user、asc、每页20条（最大50）；scope=all_conversations仅在当前用户明确要求其它/历史/全部会话时生效，否则服务端强制current_conversation并标记SCOPE_FORCED_CURRENT；仍只返回本人数据。按时间/会话/seq/id键集分页，游标绑定当前用户/会话/父run/消费者/规范化条件及快照，无任意SQL/身份/消息ID参数。
 
 结果提供total_matches/offset/next_cursor/has_more/complete，按完整JSON的UTF-8估算字节限额返回；页面有完整内容时下条放不下留到下页，仅空页仍放不下的单条才明确标记content_truncated。complete只表示从offset0开始的单页完整覆盖；多页须保留页面同条件、连续覆盖0至total且无截断，末页has_more=false不足以证明全量。裁剪早页、超配额、极长消息都须说明局部范围。用户消息包含问候等，LLM须依据原文识别问题，不能把用户消息数称为问题数。
 
@@ -201,7 +201,7 @@ git -c core.safecrlf=false diff --check
 
 迁移当时只读检查8000端口的OpenAPI尚无/api/v1/memories路由，直接GET返回404，说明当时进程尚未加载新增记忆路由；此为迁移时历史状态。本轮未代替用户重启，最新配置/问题见下节。
 
-启用后在工作台右侧“我的长期记忆”展开列表，点击“较早经历”看完整情景摘要，点击“偏好”看自动总结值、来源时间/对话；偏好支持编辑，两类都支持删除。窗口宽度不超过1200px时现有布局隐藏右侧栏，可放宽窗口或用API查看：GET /api/v1/memories?kind=episodic、?kind=preference及/{memory_id}。接口按当前服务端用户隔离，GET不调用模型；初始列表为空正常，继续聊天达到归档条件后才产生记录。
+启用后在工作台右侧“我的长期记忆”展开列表。传入当前会话时，列表显示该会话的“较早经历”情景摘要，以及跨会话共享的用户画像“偏好”；切换会话会重新加载情景摘要并清理旧会话的选中项。点击“较早经历”看完整情景摘要，点击“偏好”看自动总结值、来源时间/对话；偏好支持编辑，两类都支持删除。窗口宽度不超过1200px时现有布局隐藏右侧栏，可放宽窗口或用API查看：GET /api/v1/memories?conversation_id=<CONVERSATION_ID>、?kind=episodic、?kind=preference及/{memory_id}。接口按当前服务端用户隔离，GET不调用模型；初始列表为空正常，继续聊天达到归档条件后才产生记录。
 
 ## 2026-12-18 多轮校园服务上下文修复
 
@@ -313,12 +313,12 @@ git -c core.safecrlf=false diff --check
 
 ## 启用与维护
 
-**代码和本机开发库均为0007_three_level_memory。2026-12-18已按用户授权完成备份与迁移，见本文件开头记录，无需重复迁移该库。** 迁移时实际.env未改、运行服务未重启、无Git提交/推送。以下步骤适用于其他待迁移环境；即使关闭开关，新ORM也需要0007列：
+**历史阶段记录（2026-12-18）：代码和本机开发库均为 0007_three_level_memory。** 当前源码已增加 0008_profile_memory，现有库仍需按部署文档备份并迁移；下列步骤保留为通用维护流程。
 
 1. 为目标库做备份及manifest/恢复检查，暂停该库写入；核对连接目标和alembic current。
-2. 从仓库根运行下列迁移，成功后核对current为0007；容器按运行手册使用新构建镜像执行，不能用旧镜像跑新迁移。
+2. 从仓库根运行下列迁移，成功后核对current为当前源码head（0008_profile_memory）；容器按运行手册使用新构建镜像执行，不能用旧镜像跑新迁移。
 3. 配置LLM_*和EMBEDDING_*，THREE_LEVEL_MEMORY_ENABLED=true；私人MEMORY_CHROMA_PERSIST_DIR与公共CHROMA_PERSIST_DIR不同。记忆独立于RAG_ENABLED，不要求同时开启公共资料检索。
-4. 启动本版后端/前端，新接受聊天POST时切换会话；GET不切换、不压缩、不回填。旧长会话每请求一批，积压可显式维护。关闭开关暂停搜索/压缩，不回退新模式游标、不恢复旧摘要；保留0007结构和兼容代码。不要直接降级有真实记忆数据的库。
+4. 启动本版后端/前端，新接受聊天POST时切换会话；GET不切换、不压缩、不回填。旧长会话每请求一批，积压可显式维护。关闭开关暂停搜索/压缩，不回退新模式游标、不恢复旧摘要；保留历史结构并完成0008_profile_memory迁移和兼容代码。不要直接降级有真实记忆数据的库。
 
 ~~~powershell
 & 'D:/condaenv/campus-smart/python.exe' -s -m alembic -c backend/alembic.ini current
@@ -344,4 +344,14 @@ git -c core.safecrlf=false diff --check
 - 固定5条过长会blocked，不能偷偷缩小批次；改预算/模型后由显式维护恢复。维护每请求一批，可能暂时超过15条；上下文仍受近期窗口和token预算裁剪。
 - 已发送给供应商的上下文无法撤回；删除后的后续请求重新复核。自动偏好只在达到压缩条件时跨会话可用。
 - 结构化提取/召回与Embedding尚无完整费用统计；最终回答usage不代表整轮费用。任务步骤和安全活动是两个视图，可能各展示一次搜索状态。
-- 无正式认证；当前开发演示身份不适合公开部署。后台队列、自动全量历史回填、MCP、动态Skill和M2b均不在此增量。
+- 无正式认证；当前开发演示身份不适合公开部署。后台队列、自动全量历史回填、动态Skill和M2b均不在此记忆增量；MCP 已在后续增量实现，当前限制见 MCP 实施记录。
+
+## 2026-12-22 会话范围优先策略
+
+用户要求检索记忆时优先当前会话，只有用户明确要求其它会话内容时才扩大范围。新增 `backend/app/services/memory_scope.py` 作为服务端范围授权边界：`current_conversation` 默认保持不变；模型即使提交 `all_conversations`，若当前用户消息没有明确提到其它/历史/全部会话（或英文等价表达），服务端也会强制降级到当前会话，并返回 `SCOPE_FORCED_CURRENT` 提示。该校正同时覆盖统一 `retrieve_memory`、兼容 `search_memory` 和 `query_chat_history`。
+
+统一检索的语义分支和旧语义搜索在可用时把 `source_conversation_id` 作为向量过滤条件，并始终在 SQL 侧再次核验；旧索引缺少该元数据时仍以 SQL 过滤为最终权威，不会用其它会话结果替代当前会话。私人向量索引元数据新增来源会话字段，旧记录会在维护/重建时被重新核验。新增回归覆盖无明确意图强制当前、明确其它会话允许跨会话、旧适配器兼容与全套统一检索。
+
+## 2026-12-22 右侧长期记忆面板会话隔离
+
+右侧面板之前调用无会话范围的 `GET /memories`，因此所有会话的情景摘要会与用户画像一起显示，切换会话也不会变化。现已增加可选 `conversation_id` 查询参数：带会话时，仓储先校验会话属于当前用户，再返回该会话的情景摘要和全局偏好画像；不带会话时前端只请求偏好画像。`WorkbenchView` 将当前 `conversationId` 传给面板，面板切换时重新加载第一页并清理旧详情。

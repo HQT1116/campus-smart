@@ -1,5 +1,7 @@
 # RAG 知识库问答技术设计
 
+2026-12-21 MCP/学术增量已实现、默认关闭：knowledge_server与RemoteRagService已接入；MCP开启时公共Chroma/Embedding/重排由knowledge_server持有，后端不重复加载。有限工作历史通过私密票据传递，改写先占父预算；原文代理与来源/历史恢复保持。私人记忆及论文不混入公共库。 见 [实施记录](../implementation-mcp.md)、[MCP设计](mcp-tools.md) 和 [学术设计](academic-agent.md)。下文原阶段范围保持历史含义。
+
 来源版本：旧knowledge/v1及auto单目标/v2使用[S1]，M1/v3按任务恢复来源，M2a/v4以e1…e64建立整轮证据并显示[E1]，以对应编排设计为准。公共RAG索引不得直接混入私人情景记忆。
 
 2026-12-20现状：M2a与三级记忆均已实现，代码默认关闭。Planner分批规划/复评/合并、子Agent结构化ReAct、可信结果与跨批绑定见 [设计](planner-react-orchestration.md) 和 [实施记录](../implementation-planner-react.md)。本机数据库已于2026-12-18备份迁移至0007；跨会话情景/可选偏好、主动搜索及命中后原文回查见 [三级记忆设计](three-level-memory.md)。私人记忆不作公共证据、业务参数绑定或确认。磁盘配置、启动阻塞与真实验证范围以 [交接](../HANDOFF.md) 为准。

@@ -24,13 +24,13 @@ MemoryRetrievalArgs由模型自行生成，extra=forbid，服务端身份不可�
 | keywords / keyword_match | 最多5项，每项1–80非空字符；all/any；keyword/hybrid必需；字面子串，不区分英文字母大小写，%/_转义 |
 | start_time / end_time | ISO8601带时区，UTC规范化，左闭右开；任一边界可省略 |
 | time_point / time_window_seconds | 可选时间点及两侧窗口秒数（默认3600、1–86400）；展开为[point-window,point+window)，不可与起止时间同时传入；time模式必须有时间条件 |
-| scope / role | current_conversation默认/all_conversations仅本人；role=all默认/user/assistant，role只过滤chat_message |
+| scope / role | current_conversation默认；all_conversations仅在当前用户输入明确提到其它/历史/全部会话（或 other/all conversations）时生效，否则服务端强制降为当前会话并标记SCOPE_FORCED_CURRENT。role=all默认/user/assistant，role只过滤chat_message |
 | order | asc默认/desc，keyword/time/list按稳定来源时间顺序；semantic/hybrid按相关性排序 |
 | limit | 默认10，1–50，完整结果仍受字节预算 |
 | return_fields | 可选白名单content/source_time/role/conversation_id/seq/source_message_ids/record_version/score/matched_by；默认content/source_time/role。id与kind固定保留，其他仅返回所选字段，省略content不能声称读完原文 |
 | cursor | 服务端opaque continuation，绑定用户/当前会话/父run/消费者、规范化参数、固定快照；翻页保持其他条件，禁止跨主体/修改条件复用 |
 
-纯keyword/time/list禁止无效query/rewritten_query；非hybrid/keyword禁止keywords，避免静默忽略条件。time/list区别是time必须有时间；list允许按范围顺序穷举。查询文本每项最多500字符/512 UTF-8估算字节。支持时间与scope在所有模式作为硬过滤；hybrid关键词属于召回分支而非必须命中的硬过滤，keyword_match只约束关键词分支。
+纯keyword/time/list禁止无效query/rewritten_query；非hybrid/keyword禁止keywords，避免静默忽略条件。time/list区别是time必须有时间；list允许按范围顺序穷举。查询文本每项最多500字符/512 UTF-8估算字节。支持时间与scope在所有模式作为硬过滤；跨会话scope必须经过当前用户输入的服务端授权，模型参数不能单独扩大范围；未明确跨会话时优先查询当前会话情景/原文。hybrid关键词属于召回分支而非必须命中的硬过滤，keyword_match只约束关键词分支。
 
 ## 执行与排序
 
@@ -38,7 +38,7 @@ SQL可替换仓储独立封装，所有查询先验证当前会话归属。聊�
 
 keyword/time/list各数据源统计精确total，按(source_time,conversation_id,seq,kind,id)稳定键集分页；不调用Embedding/向量。时间过滤使用消息时间或记录source_time，不以写库时间代替经历时间。
 
-semantic/hybrid一次Embedding，向量最多既有12候选、距离阈值沿用0.50并SQL核验；chat_message从有效情景来源展开。混合关键词分支最多100个SQL候选，按命中关键词数、时间及稳定键排序；RRF固定k=60融合各分支排名，按(kind,id)去重，原文与摘要是不同粒度且显式kind，不冒充同一结果。scope/time/role在交付前作用于各路结果；向量父摘要的来源时间不用于提前剔除其可能命中时间区间的原文。向量召回候选上限意味着过滤后可能不足，不保证全库召回。
+semantic/hybrid一次Embedding，向量最多既有12候选、距离阈值沿用0.50并SQL核验；当前会话模式优先在私人向量索引按source_conversation_id过滤，并在SQL再次核验；旧索引缺少该元数据时仍以SQL硬过滤，绝不以其他会话候选替代。chat_message从有效情景来源展开。混合关键词分支最多100个SQL候选，按命中关键词数、时间及稳定键排序；RRF固定k=60融合各分支排名，按(kind,id)去重，原文与摘要是不同粒度且显式kind，不冒充同一结果。scope/time/role在交付前作用于各路结果；向量父摘要的来源时间不用于提前剔除其可能命中时间区间的原文。向量召回候选上限意味着过滤后可能不足，不保证全库召回。
 
 相关性结果保存有界运行内候选顺序/最小来源凭据供分页和SQL复核，不保存到公开元数据。continuation不重新Embedding；读到末页只代表候选结束。混合向量故障可返回已验证关键词候选及明确降级标记，纯语义故障返回安全unavailable；SQL权限/审计失败不能返回私人正文。取消继续传播、无无条件重试。
 
@@ -63,7 +63,7 @@ SSE/历史/GET仅operation=retrieve安全状态/数量/耗时/错误，界面“
 ## 已知限制与暂缓改进
 
 - 原文无独立向量索引；摘要省略的细节可能无法通过语义召回。情景来源展开保留批次内顺序，没有逐条原文相关性重排。偏好按 [画像聚合设计](profile-memory-cadence.md) 每五批摘要提取，支持开放类别和受限短值；跨会话来源画像为全局记录，仅all_conversations可见。
-- 关键词使用SQL字面子串，未加入中文全文索引/BM25或重排。向量候选仅按用户/profile/kind前置过滤，时间/当前会话等在候选取回后SQL过滤，12候选上限可能导致漏召回；长期记录按单个source_time过滤，不按来源经历时间跨度。
+- 关键词使用SQL字面子串，未加入中文全文索引/BM25或重排。向量候选按用户/profile/kind及可用的source_conversation_id前置过滤，时间等仍在候选取回后SQL过滤；旧索引没有来源会话元数据时仍由SQL最终过滤，12候选上限可能导致漏召回；长期记录按单个source_time过滤，不按来源经历时间跨度。
 - 相关性模式的翻页只遍历当前有界候选。游标只在同父run和消费者内有效，不提供跨运行续查。返回字段投影约束交付内容，不代表数据库只读取所选列。
 - 超长单消息只返回前缀片段，分页进入下一消息，无消息内部续读、命中位置片段或相邻上下文扩展；可能未展示位于消息后部的关键词。完整性提示避免将片段称为全文，不能补足缺失阅读能力。
 - 全量汇总仍依赖模型实际保留的连续完整页面；默认每消费者4次且ReAct默认4步含finish，没有跨页中间归纳/持久聚合。超范围允许说明部分结果，不保证任意长历史全量分析。

@@ -10,6 +10,21 @@ import {taskPresentation} from '../src/services/multi.ts'
 import {plannerKnowledge,goalText} from '../src/services/plannerLoop.ts'
 import {MemoryPanelState,preferenceNames} from '../src/services/memory.ts'
 
+test('actual academic source cards render versioned links, abstract scope and escaped content',async()=>{
+  const source=await readFile(new URL('../src/components/AcademicSources.vue',import.meta.url),'utf8')
+  const {descriptor}=parse(source)
+  const compiled=compileScript(descriptor,{id:'academic-test',inlineTemplate:true})
+  const js=ts.transpileModule(compiled.content,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText
+  const result={exports:{}} as any
+  new Function('require','module','exports',js)(createRequire(import.meta.url),result,result.exports)
+  const html=await renderToString(createSSRApp(result.exports.default,{metadata:{schema_version:1,basis:'abstract',cited_source_ids:['P1'],sources:[{
+    source_id:'P1',provider:'arxiv',paper_id:'2301.12345',version:3,title:'<script>alert(1)</script>',authors:['A'],
+    abs_url:'https://arxiv.org/abs/2301.12345v3',published_at:'2023-01-01T00:00:00Z',excerpt:'<img src=x onerror=alert(1)>',abstract_complete:false}]}}))
+  assert.match(html,/https:\/\/arxiv.org\/abs\/2301.12345v3/)
+  assert.match(html,/摘要/);assert.match(html,/v3/);assert.match(html,/&lt;script&gt;/)
+  assert.doesNotMatch(html,/<script>|<img src=x/)
+})
+
 test('actual multi-agent component renders safe errors, grouped tools, sources and saved previews',async()=>{
   const source=await readFile(new URL('../src/components/MultiAgentStatus.vue',import.meta.url),'utf8')
   const {descriptor}=parse(source)

@@ -15,11 +15,20 @@ from app.schemas.orchestration import PreparedMemory
 from app.services.run_budget import RunBudgetState,current_budget
 from test_memory_repository import memory_db,seed
 from test_memory_compaction import Embedding,Vector,Extraction
+from app.services.memory_scope import explicit_cross_conversation, enforce_scope
 
 
 def args(**values):
     from app.schemas.memory_retrieval import MemoryRetrievalArgs
     return MemoryRetrievalArgs(**values)
+
+
+def test_memory_scope_requires_explicit_cross_conversation_intent():
+    assert not explicit_cross_conversation('总结当前问题')
+    assert explicit_cross_conversation('检索其它会话里讨论过的排序问题')
+    assert explicit_cross_conversation('search all conversations for the ranking issue')
+    assert enforce_scope('all_conversations', '总结当前问题') == ('current_conversation', True)
+    assert enforce_scope('all_conversations', '查看其它会话的记录') == ('all_conversations', False)
 
 
 @pytest.fixture
@@ -85,6 +94,24 @@ async def test_list_pages_all_questions_and_binds_cursor_to_consumer(unified):
     assert len({i.id for p in (first,second,last) for i in p.items})==8
     assert all(p.total_matches==8 and p.retrieval_id==first.retrieval_id for p in (first,second,last))
     assert first.partial and 'MORE_RESULTS' in first.notices and not last.complete and not last.has_more
+
+
+async def test_all_conversations_is_forced_to_current_without_explicit_user_intent(unified):
+    cfg,db,chat,repo,ctx,other,prepared,search,embedding,vector=unified
+    result=await search.retrieve(ctx,'scope',args(mode='list',scope='all_conversations',
+        targets=['chat_message'],limit=50,return_fields=['conversation_id','seq']),prepared)
+    assert result.total_matches==16
+    assert {item.fields['conversation_id'] for item in result.items}=={ctx.conversation_id}
+    assert 'SCOPE_FORCED_CURRENT' in result.notices
+
+
+async def test_all_conversations_is_allowed_when_user_explicitly_requests_other_chats(unified):
+    cfg,db,chat,repo,ctx,other,prepared,search,embedding,vector=unified
+    explicit=ctx.model_copy(update={'message':'检索其它会话中的聊天记录'})
+    result=await search.retrieve(explicit,'scope',args(mode='list',scope='all_conversations',
+        targets=['chat_message'],limit=50,return_fields=['conversation_id']),prepared)
+    assert result.total_matches==18
+    assert {item.fields['conversation_id'] for item in result.items}=={ctx.conversation_id,other.conversation_id}
 
 
 async def test_time_point_expands_half_open_window_and_omission_is_explicit(unified):
@@ -202,7 +229,8 @@ async def test_all_sources_and_cross_conversation_queries_only_return_owner(unif
         episode.status='active'
     current=await search.retrieve(ctx,'a',args(mode='list',limit=50),prepared)
     assert current.total_matches==17 and {i.kind for i in current.items}=={'chat_message','episodic'}
-    all_own=await search.retrieve(ctx,'a',args(mode='list',scope='all_conversations',targets=['chat_message'],limit=50,
+    explicit=ctx.model_copy(update={'message':'检索其它会话里的聊天记录'})
+    all_own=await search.retrieve(explicit,'a',args(mode='list',scope='all_conversations',targets=['chat_message'],limit=50,
         return_fields=['conversation_id','content']),prepared)
     assert all_own.total_matches==18
     assert {i.fields['conversation_id'] for i in all_own.items}=={ctx.conversation_id,other.conversation_id}

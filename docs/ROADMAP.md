@@ -1,8 +1,10 @@
 # 项目开发计划与进度
 
-**2026-12-21同日后续增量：画像每五次成功情景摘要提取一次，偏好类别开放。** 已新增独立任务、来源25条、空结果/去重/恢复、管理与安全活动；见 [设计](design/profile-memory-cadence.md) 与 [计划](superpowers/plans/2026-12-21-profile-memory-cadence.md)。源码head0008，现有本机库本轮未升级；无需新增env字段。MCP继续作为下一模块。
+**2026-12-21当前MCP增量：四Server、统一网关和academic_agent已实现，默认关闭。** 学术首版仅检索/摘要阅读/摘要比较，接入单目标auto、M1/M2a和前端v5恢复。实际代码、验证、安装与启用步骤见 [实施记录](implementation-mcp.md)；设计见 [MCP](design/mcp-tools.md)、[学术](design/academic-agent.md)，任务证据映射见 [总计划](superpowers/plans/2026-12-21-mcp-tools.md)。真实arXiv/模型质量/浏览器/新镜像待验，不沿用历史测试数字充当本模块证据。
 
-**2026-12-21用户确认收尾：记忆功能保持当前实现，下一模块为MCP工具。** 当前方案范围已实现；通用检索质量、原文语义索引、全文/重排、长消息续读和规模性能改进暂缓，不作为MCP前置任务。文档/代码对照见 [收尾核查](audit-memory-handoff-2026-12-21.md)；新会话从 [交接](HANDOFF.md) 与 [MCP准备计划](superpowers/plans/2026-12-21-mcp-tools-next-session.md) 开始，MCP方案和代码尚未开始。
+**2026-12-21同日后续增量：画像每五次成功情景摘要提取一次，偏好类别开放。** 已新增独立任务、来源25条、空结果/去重/恢复、管理与安全活动；见 [设计](design/profile-memory-cadence.md) 与 [计划](superpowers/plans/2026-12-21-profile-memory-cadence.md)。源码head0008，现有本机库本轮未升级；无需新增env字段。MCP已在后续增量实现，见开头实施记录。
+
+**2026-12-21此前记忆收尾：保持当前实现。** 通用检索质量、原文语义索引、全文/重排、长消息续读和规模性能改进暂缓，不作为MCP前置。记忆证据见 [收尾核查](audit-memory-handoff-2026-12-21.md)；原MCP准备已由本轮设计/子计划接续，此处为设计阶段历史，当前代码已实现。
 
 **2026-12-21最新增量：统一记忆检索工具已实现。** 模型选择语义/关键词/时间/混合/顺序浏览，生成改写/条件/条数/字段，有界分页并声明覆盖范围；Planner/专业ReAct与前端安全活动已接入，旧入口仅解析兼容。先方案再实现，见 [设计](design/unified-memory-retrieval.md)、[计划](superpowers/plans/2026-12-21-unified-memory-retrieval.md) 与 [验证记录](implementation-three-level-memory.md#2026-12-21-统一记忆检索工具)。无新迁移或索引回填，未改真实.env/重启/调用付费模型；真实LLM质量和大规模MySQL性能待实际环境验证。
 
@@ -35,7 +37,13 @@
 
 ## 最近交付和下一步
 
-下一会话推进MCP工具，先核对现有静态工具、服务端身份、审计、预算和确认边界，再确定MCP暴露/调用方向、首批工具与传输方式，更新PRD/设计后实现。现有retrieve_memory是应用内只读能力，现有六项业务工具也是进程内调用；它们尚未成为MCP服务。具体准备见 [MCP计划](superpowers/plans/2026-12-21-mcp-tools-next-session.md)。
+当前A/B/C均已有代码与自动化证据，见 [总计划](superpowers/plans/2026-12-21-mcp-tools.md) 和 [实施记录](implementation-mcp.md)。内部retrieve_memory保持本地能力；真实上游、模型质量及部署验收单列。
+
+| MCP子阶段 | 交付目标 | 当前状态 |
+| --- | --- | --- |
+| A [基础与业务](superpowers/plans/2026-12-21-mcp-foundation.md) | SDK锁定、票据/权限/预算/审计、场馆/账单Server及预览恢复 | 已实现，自动化证据见实施记录；真实环境验收单列 |
+| B [知识库](superpowers/plans/2026-12-21-mcp-knowledge.md) | knowledge_server独占公共索引、改写预算、来源/原文读取兼容 | 已实现，自动化证据见实施记录；真实环境验收单列 |
+| C [学术](superpowers/plans/2026-12-21-mcp-academic.md) | arXiv/缓存限流、academic_agent、路由v2/metadata v5和前端 | 已实现，自动化证据见实施记录；真实环境验收单列 |
 
 [三级记忆](design/three-level-memory.md) 已按方案实现，15条触发/严格最早5条、模型自动偏好（允许为空、相同值不重复写入）和各角色主动检索均已接入。[计划](superpowers/plans/2026-12-17-three-level-memory.md) 记录执行映射，真实模型语义质量、浏览器端到端与部署启用单列。下列路由、单目标auto、M1/M2a表格记录既有交付。
 
@@ -52,7 +60,7 @@
 | 5 | 前端自动模式、能力/状态展示、来源和预览恢复 | 已实现，回归通过 |
 | 6 | 新行为集成、全量回归、小规模真实功能抽样与交接 | 自动化与真实模型隔离抽样通过；本轮未重新验收浏览器/真实部署 |
 
-**多 Agent M1 已实现并通过自动化，默认关闭。** 一次 Planner、独立任务有界并行、部分失败保留结果、metadata v3、task_id 审计、取消/恢复和前端任务卡已接入。代码迁移head为0007_three_level_memory，本机开发库已升级到0007；实际MySQL迁移和隔离回归已验证，真实供应商/Redis/浏览器端到端本轮未复验。见 [实施记录](implementation-multi-agent.md)、[设计](design/multi-agent-orchestration.md) 和 [计划](superpowers/plans/2026-12-16-multi-agent-orchestration.md)。
+**多 Agent M1 已实现并通过自动化，默认关闭。** 一次 Planner、独立任务有界并行、部分失败保留结果、metadata v3、task_id 审计、取消/恢复和前端任务卡已接入。当前源码迁移 head 为 0008_profile_memory；现有开发库实际仍为 0007_three_level_memory，加载新代码前须备份并迁移。实际 MySQL 迁移和隔离回归属于历史 0007 阶段证据，真实供应商/Redis/浏览器端到端本轮未复验。见 [实施记录](implementation-multi-agent.md)、[设计](design/multi-agent-orchestration.md) 和 [计划](superpowers/plans/2026-12-16-multi-agent-orchestration.md)。
 
 | 多 Agent 顺序 | 交付物 | 状态 |
 | --- | --- | --- |
@@ -96,15 +104,17 @@
 - [x] 按用户授权实现M2a代码、前后端测试与迁移验证；M2b和三路融合单列。
 - [x] 情景来源原文读取、首批定位、原始历史条件查询及统一retrieve_memory，完成自动化与文档同步；最新验证见记忆实施记录。
 - [x] 2026-12-21按用户要求核对记忆技术文档与代码，明确兼容协议/配额/已知限制，更新交接；保持当前实现。
-- [ ] 下一会话：MCP工具范围与方案，明确暴露现有能力还是接入外部工具、首批工具、传输/身份/错误/审计/预算；先更新文档再实现。
-- [ ] MCP适配与链路测试、必要配置/部署说明及全量回归；当前未实现。
+- [x] MCP范围与技术设计：四领域Server/统一网关、九工具、Streamable HTTP、可信上下文、缓存/预算/审计/恢复，以及学术摘要范围；仅文档完成。
+- [ ] MCP A：基础协议和场馆/账单Server、写入恢复及回归。
+- [ ] MCP B：知识库Server、改写预算/公共索引所有权与来源兼容及回归。
+- [ ] MCP C：论文Server/学术Agent、五意图/版本/来源/前端及回归。
 - [ ] 记忆检索质量/规模优化：原文语义召回、全文/重排、条件前推、消息续读及大结果处理；用户选择暂缓，不自动并入MCP。
 
 ## 范围与后续能力
 
 首版聚焦通用问答/RAG、场馆和账单模拟服务。RAG 使用真实检索和模型依赖，预约、账单不要求接入真实校园系统。
 
-MCP与RAG不强绑定：现有检索及业务服务已独立可用，用户已选定下一会话推进MCP适配，当前尚未设计/实现，不代表已授权任意远程服务接入或公开部署。复杂动态Orchestrator、arXiv和异步任务仍后置。跨会话情景及可管理偏好已实现，代码默认关闭，见 [方案](design/three-level-memory.md)；M1/M2a已实现，不引入新编排框架。正式认证先于公开部署，阶段4/5不重新列待开发。
+现有检索/业务服务已独立可用，本轮为其新增MCP适配，并新增arXiv摘要检索与学术Agent；代码已实现、默认关闭；实际证据见实施记录。只连接管理员批准的四域端点，不授权任意远程服务或公开部署。复杂动态Orchestrator、异步任务和论文全文后置；记忆保持现有能力，M1/M2a不引入新编排框架。正式认证先于公开部署，原阶段4/5业务不重新开发。
 
 ## 验证基线与维护约定
 

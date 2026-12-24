@@ -2,27 +2,27 @@
 import {reactive,ref,watch} from 'vue'
 import {request} from '../services/api'
 import {MemoryPanelState,preferenceNames,type MemoryPage,type MemoryRecord} from '../services/memory'
-const props=defineProps<{refreshKey?:number}>()
+const props=defineProps<{refreshKey?:number;conversationId?:string}>()
 const open=ref(false)
 const state=reactive(new MemoryPanelState({
-  list:page=>request<MemoryPage>('/memories?page='+page),
+  list:(page,conversationId)=>request<MemoryPage>('/memories?page='+page+(conversationId?'&conversation_id='+encodeURIComponent(conversationId):'&kind=preference')),
   detail:id=>request<MemoryRecord>('/memories/'+encodeURIComponent(id)),
   edit:(key,value,version,idempotencyKey)=>request<MemoryRecord>('/memories/preferences/'+encodeURIComponent(key),{method:'PATCH',headers:{'Idempotency-Key':idempotencyKey},body:JSON.stringify({value,expected_version:version})}),
   remove:(id,version,idempotencyKey)=>request('/memories/'+encodeURIComponent(id),{method:'DELETE',headers:{'Idempotency-Key':idempotencyKey},body:JSON.stringify({expected_version:version})})
 }))
-watch(()=>props.refreshKey,()=>{if(open.value)void state.load()})
-function toggle(){open.value=!open.value;if(open.value)void state.load()}
+watch(()=>[props.refreshKey,props.conversationId],()=>{if(open.value){state.selected=null;void state.load(1,props.conversationId)}})
+function toggle(){open.value=!open.value;if(open.value)void state.load(1,props.conversationId)}
 </script>
 <template>
   <section class="context-card memory-panel">
     <button type="button" :aria-expanded="open" @click="toggle">我的长期记忆 {{open?'▾':'▸'}}</button>
     <div v-if="open">
-      <p>较早经历和偏好由助手按需查找。每累计五次对话摘要自动总结偏好，偏好可能为空，也可以在此修改或删除。</p>
+      <p>当前会话显示本会话的较早经历；用户画像偏好在所有会话中共享。每累计五次对话摘要自动总结偏好，偏好可能为空，也可以在此修改或删除。</p>
       <p v-if="state.error" role="alert" class="error-text">{{state.error}}</p>
-      <button :disabled="state.busy" @click="state.load()">刷新</button>
+      <button :disabled="state.busy" @click="state.load(1,props.conversationId)">刷新</button>
       <p v-if="!state.busy && !state.items.length && !state.error">暂无长期记忆</p>
       <ul><li v-for="row in state.items" :key="row.id"><button :disabled="state.busy" @click="state.select(row)">{{row.kind==='preference'?(preferenceNames[row.preference_key??'']??row.preference_key??'偏好'):'较早经历'}}：{{row.value??row.text.slice(0,36)}}</button></li></ul>
-      <div v-if="state.total>20"><button :disabled="state.busy||state.page===1" @click="state.load(state.page-1)">上一页</button><span>{{state.page}}</span><button :disabled="state.busy||state.page*20>=state.total" @click="state.load(state.page+1)">下一页</button></div>
+      <div v-if="state.total>20"><button :disabled="state.busy||state.page===1" @click="state.load(state.page-1,props.conversationId)">上一页</button><span>{{state.page}}</span><button :disabled="state.busy||state.page*20>=state.total" @click="state.load(state.page+1,props.conversationId)">下一页</button></div>
       <article v-if="state.selected">
         <p style="white-space:pre-wrap">{{state.selected.text}}</p>
         <small>来源时间 {{state.selected.source_time}} · {{state.selected.basis==='manual'?'手动修改':state.selected.kind==='preference'?'自动总结':'对话摘要'}}</small>

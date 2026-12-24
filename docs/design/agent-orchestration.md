@@ -1,6 +1,6 @@
 # Agent 编排设计
 
-2026-12-21用户选定下一模块为MCP工具，当前尚无MCP协议适配。后续从 [准备计划](../superpowers/plans/2026-12-21-mcp-tools-next-session.md) 先设计，复用本文执行器/白名单/审计/预算和业务独立确认；下方“MCP后置”属于原阶段边界。现有记忆保持当前实现，见 [交接](../HANDOFF.md)。
+2026-12-21 MCP/学术增量已实现、默认关闭：四领域Server、应用内ToolGateway、九项静态工具已实现；网关做Agent/purpose准入、预算/期限/审计，Server最终授权。预览准确关联SQL审计并继续用户独立HTTP确认；私人记忆保持本地能力。 见 [实施记录](../implementation-mcp.md)、[MCP设计](mcp-tools.md) 和 [学术设计](academic-agent.md)。下文原阶段范围保持历史含义。
 
 2026-12-17 M2a已实现、默认关闭：Planner分批规划/复评/合并与有界重规划、子Agent统一结构化ReAct、可信结果/证据和跨批绑定；新增metadata v4、批次/步骤SSE与0006审计。旧显式/单目标与M1继续兼容。实际模块、接口投影、验证与限制见 [设计](planner-react-orchestration.md) 和 [实施记录](../implementation-planner-react.md)。三级记忆已实现，本机数据库已迁移至0007；设计与运行状态见 [三级记忆设计](three-level-memory.md)、[实施记录](../implementation-three-level-memory.md) 和 [交接](../HANDOFF.md)。
 

@@ -8,6 +8,7 @@ from app.repositories.memory import digest
 from app.repositories.memory_retrieval import RetrievalRepository,key
 from app.schemas.memory_retrieval import MemoryRetrievalArgs,MemoryRetrievalItem,MemoryRetrievalResult
 from app.services.run_budget import current_budget
+from app.services.memory_scope import enforce_scope
 
 
 def binding(context,consumer): return context.user_id,context.conversation_id,context.run_id,consumer
@@ -29,11 +30,25 @@ class MemoryRetrievalService:
         try:
             async with asyncio.timeout(max(.001,self.settings.memory_retrieval_timeout_seconds*.6)):
                 vectors=await self.search.embedding.embed([args.rewritten_query or args.query])
-                candidates=await self.search.vector.query(vectors[0],self.repo.owner_key(context.user_id),kinds,self.settings.memory_search_candidates)
+                try:
+                    candidates=await self.search.vector.query(vectors[0],self.repo.owner_key(context.user_id),kinds,
+                        self.settings.memory_search_candidates,
+                        context.conversation_id if args.scope=='current_conversation' else None)
+                except TypeError:
+                    candidates=await self.search.vector.query(vectors[0],self.repo.owner_key(context.user_id),kinds,self.settings.memory_search_candidates)
+                if args.scope=='current_conversation' and not candidates:
+                    candidates=await self.search.vector.query(vectors[0],self.repo.owner_key(context.user_id),kinds,self.settings.memory_search_candidates)
         except asyncio.CancelledError: raise
         except Exception: raise AppError('MEMORY_RETRIEVAL_VECTOR_UNAVAILABLE','向量检索暂时不可用。',503) from None
         candidates=sorted((r for r in candidates if r['distance']<=self.settings.memory_max_cosine_distance),key=lambda r:r['distance'])
         hits=await self.repo.resolve_hits(context.user_id,candidates,state['revision'])
+        if args.scope=='current_conversation':
+            hits=[h for h in hits if h.source_conversation_id==context.conversation_id]
+            if not hits:
+                fallback=await self.search.vector.query(vectors[0],self.repo.owner_key(context.user_id),kinds,self.settings.memory_search_candidates)
+                fallback=sorted((r for r in fallback if r['distance']<=self.settings.memory_max_cosine_distance),key=lambda r:r['distance'])
+                hits=[h for h in await self.repo.resolve_hits(context.user_id,fallback,state['revision'])
+                    if h.source_conversation_id==context.conversation_id]
         rows=[]
         for hit in hits:
             if hit.kind in args.targets:
@@ -51,7 +66,7 @@ class MemoryRetrievalService:
         return unique
 
     async def ranked(self,context,args,state):
-        notices=['CANDIDATE_SCOPE']
+        notices=[*state.get('notices',[]),'CANDIDATE_SCOPE']
         if 'chat_message' in args.targets: notices.append('EPISODE_SOURCE_SEMANTICS')
         semantic=[]
         try:
@@ -130,6 +145,9 @@ class MemoryRetrievalService:
     async def retrieve(self,context,consumer,args,prepared):
         await self.repo.chat.state(context.user_id,context.conversation_id)
         args=MemoryRetrievalArgs.model_validate(args)
+        effective_scope, forced_scope = enforce_scope(args.scope, context.message)
+        if effective_scope != args.scope:
+            args = args.model_copy(update={'scope': effective_scope})
         if not self.settings.three_level_memory_enabled or prepared.memory_policy!='three_level_v1':
             return MemoryRetrievalResult(status='unavailable',mode=args.mode,degraded_code='MEMORY_DISABLED')
         budget=current_budget.get()
@@ -138,6 +156,7 @@ class MemoryRetrievalService:
         options=args.normalized();started=monotonic()
         state=dict(binding=binding(context,consumer),args=options,snapshot=prepared.prepared_at,
             revision=prepared.user_memory_revision,offset=0,anchor=None,retrieval_id=str(uuid4()))
+        if forced_scope: state['notices']=['SCOPE_FORCED_CURRENT']
         query_id,next_cursor=str(uuid4()),str(uuid4())
         try:
             async with asyncio.timeout(min(self.settings.memory_retrieval_timeout_seconds,max(.001,context.deadline-monotonic()))):

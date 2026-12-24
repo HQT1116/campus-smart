@@ -142,7 +142,7 @@ query/delete/verify 都有 owner_key/profile 约束。候选必须 SQL 回源验
 {"query":"之前聊过的羽毛球场馆偏好","kinds":["episodic","preference"],"top_k":3}
 ~~~
 
-MemorySearchArgs：query 1–500 字符、最多 512 个估算 token；mode=semantic（默认）/conversation_start；kinds 是非空去重子集，默认两种；top_k 1–3；extra=forbid。无 user_id、自定义过滤、路径/集合、会话授权参数。semantic跨会话范围固定当前用户，含本会话已归档历史；conversation_start仅定位服务端当前会话首批，见6.5；不能搜索其他会话尚未归档原文。
+MemorySearchArgs：query 1–500 字符、最多 512 个估算 token；mode=semantic（默认）/conversation_start；kinds 是非空去重子集，默认两种；top_k 1–3；extra=forbid。无 user_id、自定义过滤、路径/集合参数；scope仅允许current_conversation/all_conversations，跨会话范围由服务端依据当前用户输入授权。semantic默认优先当前会话，含本会话已归档历史；只有当前用户明确要求其它/历史/全部会话时才允许all_conversations，未获明确意图时服务端强制current_conversation并标记SCOPE_FORCED_CURRENT。conversation_start仅定位服务端当前会话首批，见6.5；不能搜索其他会话尚未归档原文。
 
 MemorySearchResult：status=matched/empty/unavailable/limit_reached、mode=semantic/conversation_start，items 最多 3（起点模式最多1），degraded_code 可空。MemoryHit 固定 memory_id/kind/text/record_version/source_conversation_id/source_message_ids/source_time/basis（偏好时）/historical_only=true。单次正文最多 1200 个估算 token，按完整条目裁剪，不截断摘要。
 
@@ -186,7 +186,7 @@ MemorySearchResult新增mode，表示本次检索语义；MemorySource新增conv
 
 用户澄清首问仅为例子，需要按关键词/时间查找原文、列出问过的问题、总结当前会话全部提问类型。6.5只解决起点，不能替代通用历史查询。新增内部只读query_chat_history，和search_memory语义召回、read_memory_source来源核对并列；不要求先命中情景，原文以MySQL为准，默认仍不注入长期内容，由Planner/专业Agent主动选择。旧conversation_start作为兼容模式保留，模型优先用通用条件与顺序查询。
 
-参数ChatHistoryArgs：scope=current_conversation（默认）/all_conversations（当前用户全部会话）、role=user（默认）/assistant/all；keywords最多5项、每项非空最多80字符，keyword_match=all（默认）/any，逐项不区分英文字母大小写的字面子串匹配，百分号/下划线等不作为SQL通配符；start_time/end_time为可选ISO8601带时区时间，半开区间[start,end)，服务端转UTC；order=asc（默认）/desc；limit默认20、最大50；cursor为服务端生成的不透明游标。无关键词/时间过滤即按范围列出全部匹配的已完成消息，列用户消息不等于服务端判断每条都是问句，问题分类由LLM依据原文完成。禁止自传user_id/conversation_id/message IDs/SQL。当前输入尚未completed，不计历史结果，可由回答模型单独理解。
+参数ChatHistoryArgs：scope=current_conversation（默认）/all_conversations（仅当前用户明确要求其它会话时生效，服务端未授权时强制current_conversation并标记SCOPE_FORCED_CURRENT）、role=user（默认）/assistant/all；keywords最多5项、每项非空最多80字符，keyword_match=all（默认）/any，逐项不区分英文字母大小写的字面子串匹配，百分号/下划线等不作为SQL通配符；start_time/end_time为可选ISO8601带时区时间，半开区间[start,end)，服务端转UTC；order=asc（默认）/desc；limit默认20、最大50；cursor为服务端生成的不透明游标。无关键词/时间过滤即按范围列出全部匹配的已完成消息，列用户消息不等于服务端判断每条都是问句，问题分类由LLM依据原文完成。禁止自传user_id/conversation_id/message IDs/SQL。当前输入尚未completed，不计历史结果，可由回答模型单独理解。
 
 ChatHistoryResult operation=query_history、status、query_id、filters、messages、total_matches、offset、next_cursor、has_more、complete、degraded_code。消息含id/conversation_id/seq/role/content/source_time/content_truncated。查询包括已归档及未归档的原始聊天，仅当前服务端用户、消息/run均completed、固定快照时间以前且不属于当前run；跨会话额外通过Conversation.user_id及ChatRun.user_id约束。按created_at/conversation_id/seq/id稳定排序及键集游标分页。游标绑定当前用户/父run/消费者、规范化过滤条件及快照，不能被其他消费者/运行或改换条件复用；无有效游标返回结构化错误，不猜测下一页。
 

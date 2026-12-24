@@ -1,5 +1,7 @@
 # 部署与运行交接
 
+2026-12-21新增四领域MCP源码入口与学术Agent，默认关闭。安装、四进程启动、服务凭据/开关、公共索引所有权和回退步骤见 [实施记录](implementation-mcp.md#本地安装和启动)。继续使用本机MySQL/已有Redis；当前Compose尚未加入四Server，未重新验收Linux镜像。MCP本轮无迁移；当前源码迁移头为 0008_profile_memory，现有开发库仍为 0007_three_level_memory，加载新代码前必须备份并执行迁移。
+
 **2026-12-21画像后续增量需要新迁移0008_profile_memory。** 每用户五批成功摘要后独立提取开放类别画像，无新env字段，沿用MEMORY_COMPACTION_*预算与MEMORY_MAX_PREFERENCE_CANDIDATES。现有库本轮未改，加载本版前先备份并执行Alembic upgrade head，核对current为0008，再加载前后端代码。已有成功摘要后续维护会参与分组；GET/启动/迁移不调模型。见 [画像设计](design/profile-memory-cadence.md) 与 [实施记录](implementation-three-level-memory.md)。下方“无需新迁移”仅指较早统一检索增量。
 
 2026-12-21统一retrieve_memory已接入，无新迁移或外部依赖；现有三级记忆已开启时加载新代码即可使用。THREE_LEVEL_MEMORY_ENABLED默认仍false；关键词/时间/list只读SQL，semantic/hybrid沿用私人Embedding/Chroma。前端新增“检索记忆”活动，旧查询/来源活动兼容。见 [统一技术契约](design/unified-memory-retrieval.md) 和 [实施记录](implementation-three-level-memory.md#2026-12-21-统一记忆检索工具)。本轮未修改真实.env、重启后端或重建容器。
@@ -14,9 +16,9 @@ MEMORY_RETRIEVAL_TIMEOUT_SECONDS=5
 MEMORY_RECALL_MAX_OUTPUT_TOKENS=768
 ~~~
 
-召回决策原默认256已提高到768，用于生成多个有类型参数；已有.env若显式设256会覆盖新默认，建议调整为768。旧MEMORY_SEARCH_*/MEMORY_HISTORY_*仅保留兼容路径，不控制统一检索。此次无需重新压缩、回填原文向量或重建索引，Alembic head仍0007。已有进程是否加载新代码须在实际重载后核验；本轮测试不证明真实LLM决策质量或大规模MySQL查询性能。
+召回决策原默认256已提高到768，用于生成多个有类型参数；已有.env若显式设256会覆盖新默认，建议调整为768。旧MEMORY_SEARCH_*/MEMORY_HISTORY_*仅保留兼容路径，不控制统一检索。此次无需重新压缩、回填原文向量或重建索引，Alembic 源码 head 为 0008_profile_memory；现有数据库仍需按上文迁移。已有进程是否加载新代码须在实际重载后核验；本轮测试不证明真实LLM决策质量或大规模MySQL查询性能。
 
-2026-12-17 三级记忆已实现，THREE_LEVEL_MEMORY_ENABLED默认false，源码迁移head为0007_three_level_memory。本机开发库已于2026-12-18按授权备份并升级到0007，真实.env未改、服务未重启。本机不需要重复迁移；其他环境即使关闭记忆开关，也须先备份迁移再启动，ORM会读取新会话列。配置、维护、验证和回退见 [实施记录](implementation-three-level-memory.md)。M2a既有本机启用情况见 [交接](HANDOFF.md)。
+历史阶段（2026-12-17至18）：三级记忆已实现，源码和开发库当时为 0007_three_level_memory，并按授权完成过一次迁移。本段只保留当时的操作记录；当前源码已增加 0008_profile_memory，现有库状态以本文开头的实际检查为准。配置、维护、验证和回退见 [实施记录](implementation-three-level-memory.md)。
 
 更新日期：2026-12-17。设计边界见 [交付设计](design/delivery.md)，实测证据见 [交付实施记录](implementation-delivery.md)。Docker 用于可选的交付复现，日常开发继续按 README 使用现有 Python、Node、本机 MySQL 和已有 Redis。
 
@@ -69,7 +71,7 @@ docker compose up -d --wait backend frontend
 docker compose ps
 ~~~
 
-迁移代码head现为0007_three_level_memory（包含0004_business、0005_tool_task_id和0006_agent_steps）。新ORM读取工具task_id/step_no与会话memory_policy/working_archived_through_seq，即使相关开关关闭，也须先迁移后启动。应用不会自动建表；首次导入资料也必须在迁移之后。健康接口只检查存活，数据库、模型和检索可用性需要通过真实场景验证。
+迁移代码 head 现为 0008_profile_memory（包含 0004_business、0005_tool_task_id、0006_agent_steps 和 0007_three_level_memory）。新 ORM 读取工具 task_id/step_no、会话 memory_policy/working_archived_through_seq 及画像任务表；即使相关开关关闭，也须先迁移后启动。应用不会自动建表；首次导入资料也必须在迁移之后。健康接口只检查存活，数据库、模型和检索可用性需要通过真实场景验证。
 
 - 前端：<http://127.0.0.1:8080>
 - API 文档：<http://127.0.0.1:8000/docs>
@@ -191,6 +193,6 @@ down 保留命名卷；down --volumes 清空该项目数据。交接同时记录
 
 ## 多 Agent M1 启用补充（2026-12-16）
 
-MULTI_AGENT_ENABLED 默认 false。运行库先备份并通过 Alembic upgrade head 迁移到head（0007），再部署可读取metadata v1–v4 的前端/后端；需要多任务时开启 INTENT_ENABLED 与 MULTI_AGENT_ENABLED，按任务启用 AGENT_ENABLED/RAG_ENABLED 并配置 LLM。预算默认值见 .env.example，Settings 在启用时检查父运行超时覆盖。源码迁移可在仓库根目录运行 D:/condaenv/campus-smart/python.exe -s -m alembic -c backend/alembic.ini upgrade head；容器沿用第 2 节命令。
+MULTI_AGENT_ENABLED 默认 false。运行库先备份并通过 Alembic upgrade head 迁移到当前源码 head（0008_profile_memory），再部署可读取 metadata v1–v5 的前端/后端；需要多任务时开启 INTENT_ENABLED 与 MULTI_AGENT_ENABLED，按任务启用 AGENT_ENABLED/RAG_ENABLED 并配置 LLM。预算默认值见 .env.example，Settings 在启用时检查父运行超时覆盖。源码迁移可在仓库根目录运行 D:/condaenv/campus-smart/python.exe -s -m alembic -c backend/alembic.ini upgrade head；容器沿用第 2 节命令。
 
 关闭新开关可停用新多任务请求，保留 task_id 列和 v3 历史读取能力。已有多任务记录时，不直接删列或换成无法解码 v3 的旧前端/后端。M1历史代码阶段仅自动化验证，当时未迁移开发库、启用真实配置、重启现有进程、付费抽样或重建Docker交付镜像；后续本机0006迁移已完成，见 [M2a实施记录](implementation-planner-react.md)。不能将旧镜像的阶段6成绩当作新增编排的交付验收。M1测试、启用和回退见 [实施记录](implementation-multi-agent.md)。

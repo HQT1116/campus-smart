@@ -1,5 +1,7 @@
 # 疑难问题记录
 
+2026-12-21 MCP排障：连接失败先核对所选Server进程/回环端点与两端独立服务凭据；MCP_CONTRACT_MISMATCH检查SDK版本/静态Schema；MCP_CONTEXT_INVALID或重放错误不要重发预览，先GET读取SQL状态。knowledge需已有Embedding/索引配置，公共索引维护时停止knowledge_server；论文Redis限流不可用会拒绝新上游访问。完整运行边界见 [实施记录](implementation-mcp.md)。Windows全测使用独立系统临时目录；本轮测得项目盘SQLite提交远慢于系统盘，不能靠放宽生产超时规避。
+
 更新日期：2026-12-17。本文记录开发过程中排查成本较高的问题，每条包含现象、排查过程、根本原因、解决方案和预防措施，方便后续复用。
 
 ## 记录规范

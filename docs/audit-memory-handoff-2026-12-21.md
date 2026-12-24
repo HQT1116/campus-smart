@@ -1,5 +1,7 @@
 # 记忆阶段收尾与MCP交接核查
 
+> **历史快照说明（2026-12-21 MCP 开发授权前）**：本文记录的是记忆阶段收尾时的核查结果。文中“只有应用内工具/服务”“未实现 MCP 客户端/服务端”等结论只对该时点成立，随后已被四领域 MCP Server、平台内 ToolGateway 和 academic Agent 的增量实现取代。当前实现、计划和验证以 [MCP 实施记录](implementation-mcp.md)、[交接文档](HANDOFF.md) 和 [总开发计划](superpowers/plans/2026-12-21-mcp-tools.md) 为准。
+
 同日后续变更：用户另要求五次成功摘要提取一次开放类别画像，现已按 [画像设计](design/profile-memory-cadence.md) 实现，新增0008迁移。下方“白名单/0007/711项”记录较早收尾时状态，不代表后续画像实现；当前源码/验证与运行边界见 [实施记录](implementation-three-level-memory.md)。
 
 日期：2026-12-21。用户要求当前记忆保持现状，核对文档与实现、收尾交接，并在新会话做MCP工具。本轮只修改文档，不新增记忆或MCP行为，不修改真实.env/现有数据库/索引或运行进程。
@@ -21,8 +23,8 @@
 | Recall与专业ReAct | schemas/memory.py、adapters/memory_recall.py、schemas/agent_runtime.py、adapters/agent_runtime.py、services/memory_search.py/react_runtime.py | 新Schema展示统一检索和来源读取，旧动作兼容解析；Recall按消费者余额展示，ReAct依步骤/能力展示并服务端拒绝超额，最后一步finish |
 | 配额/配置/默认值 | core/config.py、.env.example、docker-compose.yml、services/run_budget.py | 新检索4/消费者、8/父run、8000完整JSON UTF-8估算字节、5秒，默认输出768；旧SEARCH/HISTORY额度不控制新入口 |
 | 管理API/安全活动/UI | api/memories.py、services/memory_management.py、frontend/src/services/memory.ts、MemoryPanel.vue/MemoryActivity.vue | 本人列表/详情、更正/删除带版本和幂等；retrieve安全活动显示“检索记忆”，固定activity_id等允许，查询条件/正文/来源ID/游标不投影 |
-| 迁移/依赖 | migrations/versions/0007_three_level_memory.py、现有requirements与main.py | 统一检索无新DDL/依赖，源码head0007；本机库0007为此前授权迁移记录，本轮未连接现有库重新核查 |
-| MCP当前状态 | services/tools.py、schemas/tools.py、services/react_runtime.py、现有adapters/requirements | 只有应用内工具/服务；未实现MCP客户端/服务端/工具发现/传输，下一会话从设计开始 |
+| 迁移/依赖（当时） | migrations/versions/0007_three_level_memory.py、现有requirements与main.py | 统一检索无新DDL/依赖；此历史核查时源码和开发库均按 0007 记录，后续画像增量已新增 0008_profile_memory，当前状态见实施记录 |
+| MCP当前状态（当时） | services/tools.py、schemas/tools.py、services/react_runtime.py、现有adapters/requirements | 截至本历史核查时只有应用内工具/服务；后续四领域 MCP、工具发现/传输和 academic Agent 已实现，当前状态见本文开头链接 |
 
 ## 修正文档不一致
 
@@ -30,7 +32,7 @@
 - 统一设计对SSE禁止“ID”的表述过宽：准确列为记忆/来源ID不公开，固定activity_id/consumer_id等安全字段保留。补充逐消息语义索引、候选后过滤、SQL字面匹配、长消息无续读、运行内游标和性能/质量未验边界。
 - 原始开发/回查计划的0006、触发值5、5次决策等是旧阶段事实：在开头明确后续0007/15/5/统一协议及历史范围，不把旧记录当当前操作指令。
 - 历史实施入口仍写“下一步三级记忆”，README迁移时态与交接开场也过时：入口改指当前HANDOFF/ROADMAP和下一模块MCP，迁移与配置核查注明时间；保留原阶段结果。
-- ROADMAP/PRD/文档索引及HANDOFF明确当前范围收尾、质量优化暂缓、MCP未开始。新增 [MCP准备计划](superpowers/plans/2026-12-21-mcp-tools-next-session.md)，没有虚构SDK/传输/首批工具已确定。
+- ROADMAP/PRD/文档索引及HANDOFF明确当时范围收尾、质量优化暂缓；当时MCP尚未开始。随后四领域 MCP 已实现，准备计划保留为历史背景，当前入口改为总计划和实施记录。
 
 ## 复验与已知限制
 
@@ -38,7 +40,7 @@
 
 - 后端711 passed、8 skipped、12 warnings，207.29秒。8项跳过为独立TEST_MYSQL_URL/TEST_REDIS_URL/TEST_MYSQL_MIGRATION_URL未配置（7）和Windows符号链接权限（1）；警告为Embedding负面测试Pydantic提示（1）及Chroma旧配置弃用提示（11）。
 - 前端npm test 50 passed；npm run build的vue-tsc和Vite构建通过（Vite 6.03秒），保留既有超过500kB的chunk提示。
-- docker compose config -q通过；alembic heads输出0007_three_level_memory (head)，没有连接/修改现有开发库。
+- docker compose config -q通过；历史阶段的 alembic heads 输出 0007_three_level_memory；后续画像增量已将源码 head 更新为 0008_profile_memory。
 - 静态对照Settings/.env.example/Compose的7个记忆默认值一致（15/5、统一检索4/8/8000/5、召回输出768）。没有读取或输出真实.env/完整Compose配置。
 - 当前36份已修改/新增Markdown本地链接目标全部存在；git diff --check通过。链接检查不验证网络地址或全部渲染锚点，历史正文按时间保留。
 

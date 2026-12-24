@@ -1,5 +1,7 @@
 # 专业 Agent 与单意图自动聊天设计
 
+2026-12-21 MCP/学术增量已实现、默认关闭：第五个academic_agent已实现，工具仅search_papers/get_paper，首版检索/摘要阅读/摘要比较；四Server经应用内网关调用。四answer_mode保持，学术由auto进入；新路由v2/metadata v5独立读取，旧v1–v4严格保持。 见 [实施记录](../implementation-mcp.md)、[MCP设计](mcp-tools.md) 和 [学术设计](academic-agent.md)。下文原阶段范围保持历史含义。
+
 2026-12-20现状：M2a与三级记忆均已实现，代码默认关闭。Planner分批规划/复评/合并、子Agent结构化ReAct、可信结果与跨批绑定见 [设计](planner-react-orchestration.md) 和 [实施记录](../implementation-planner-react.md)。本机数据库已于2026-12-18备份迁移至0007；跨会话情景/可选偏好、主动搜索及命中后原文回查见 [三级记忆设计](three-level-memory.md)。私人记忆不作公共证据、业务参数绑定或确认。磁盘配置、启动阻塞与真实验证范围以 [交接](../HANDOFF.md) 为准。
 
 更新日期：2026-12-17（原单目标/路由设计正文保留2026-12-16阶段边界）。状态：**四专业 Agent 与单意图 auto 已实现**。用户在设计确认后要求实现代码；实现、验证和限制见 [实施记录](../implementation-specialist-agents-auto.md)。本单目标阶段由用户选定多意图提示拆分；后续 M1 的启用行为见下文增量。实施步骤见 [开发计划](../superpowers/plans/2026-12-16-specialist-agents-auto.md)。

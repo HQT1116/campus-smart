@@ -79,22 +79,29 @@ class ReActRuntime:
                 elif action.kind=='tool':
                     if action.name not in allowed: raise AppError('TOOL_NOT_ALLOWED','该任务没有对应工具权限。',400)
                     self.bindings.validate_arguments(assignment,action.name,action.arguments)
-                    if action.name.startswith('preview_'):
-                        await context.budget.reserve_preview(action.name)
-                    else:
-                        read_key=canonical([context.context.user_id,context.context.conversation_id,action.name,action.arguments])
-                        await context.budget.reserve_read(read_key)
-                    await context.budget.reserve_action()
+                    through_gateway = getattr(self.tools, 'gateway', None) is not None
+                    if not through_gateway:
+                        if action.name.startswith('preview_'):
+                            await context.budget.reserve_preview(action.name)
+                        else:
+                            read_key=canonical([context.context.user_id,context.context.conversation_id,action.name,action.arguments])
+                            await context.budget.reserve_read(read_key)
+                        await context.budget.reserve_action()
                     tool_context=RuntimeToolContext(user_id=context.context.user_id,conversation_id=context.context.conversation_id,
                         run_id=context.context.run_id,task_id=assignment.task_id,step_no=step_no)
                     tool_ids=[]
                     async def tool_emit(kind,payload):
                         if kind=='tool_result' and payload['status']=='succeeded': tool_ids.append(payload['tool_call_id'])
                         await emit(kind,{**payload,'round_no':assignment.round_no})
+                    gateway_options = {}
+                    if through_gateway:
+                        from app.schemas.mcp import GatewayCallContext
+                        gateway_options['gateway_context'] = GatewayCallContext(tool_context, context.context.deadline,
+                            budget=context.budget, agent_id=assignment.agent_id, purpose=assignment.purpose)
                     result=await self.tools.execute(tool_context,ToolRequest(id=str(uuid4()),name=action.name,arguments=action.arguments),
-                        tool_emit,policy=ToolPolicy(allowed_tools=allowed,system_prompt='只执行已分配的领域任务。'))
+                        tool_emit,policy=ToolPolicy(allowed_tools=allowed,system_prompt='只执行已分配的领域任务。'), **gateway_options)
                     if not tool_ids: fail('TOOL_AUDIT_UNAVAILABLE')
-                    if not action.name.startswith('preview_'): await context.budget.finish_read(read_key,True)
+                    if not through_gateway and not action.name.startswith('preview_'): await context.budget.finish_read(read_key,True)
                     if result.get('status')=='pending_confirmation':
                         previews.append(result['preview_id'])
                         await self.repo.validate_agent_previews(context.context.user_id,context.context.conversation_id,
@@ -110,11 +117,19 @@ class ReActRuntime:
                     if self.rag is None: raise AppError('RAG_NOT_CONFIGURED','校园资料服务尚未配置。',503)
                     if retrievals>=self.settings.react_max_retrievals: raise AppError('AGENT_STEP_LIMIT','资料检索次数已用完。',503)
                     read_key=canonical([context.context.user_id,context.context.conversation_id,'retrieve',action.query])
-                    await context.budget.reserve_read(read_key)
-                    await context.budget.reserve_action()
+                    remote_options = {}
+                    if hasattr(self.rag, 'gateway'):
+                        from app.schemas.mcp import GatewayCallContext
+                        remote_options['gateway_context'] = GatewayCallContext(RuntimeToolContext(user_id=context.context.user_id,
+                            conversation_id=context.context.conversation_id,run_id=context.context.run_id,
+                            task_id=assignment.task_id,step_no=step_no), context.context.deadline, budget=context.budget,
+                            agent_id='knowledge_agent',purpose='retrieve_evidence')
+                    else:
+                        await context.budget.reserve_read(read_key)
+                        await context.budget.reserve_action()
                     retrievals+=1
-                    result=await self.rag.retrieve(action.query,history=[{'role':r[0],'content':r[1]} for r in context.prepared.rows])
-                    await context.budget.finish_read(read_key,True)
+                    result=await self.rag.retrieve(action.query,history=[{'role':r[0],'content':r[1]} for r in context.prepared.rows], **remote_options)
+                    if not remote_options: await context.budget.finish_read(read_key,True)
                     refs=[]
                     sources=[]
                     content={}

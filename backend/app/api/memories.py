@@ -15,9 +15,10 @@ def enabled(request):
 
 @router.get('')
 async def list_memories(request:Request,kind:Literal['episodic','preference']|None=None,
-    page:int=Query(1,ge=1),page_size:int=Query(20,ge=1,le=100),user=Depends(user_context)):
+    page:int=Query(1,ge=1),page_size:int=Query(20,ge=1,le=100),conversation_id:UUID|None=Query(None),user=Depends(user_context)):
     enabled(request)
-    return response(request,await request.app.state.memory_repo.list_records(user,kind,page,page_size))
+    return response(request,await request.app.state.memory_repo.list_records(user,kind,page,page_size,
+        str(conversation_id) if conversation_id else None))
 
 
 @router.get('/{memory_id}')
