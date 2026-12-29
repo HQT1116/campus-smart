@@ -39,6 +39,17 @@ def test_pdf_heading_paths_keep_siblings_when_mineru_skips_heading_levels():
     assert document.blocks[4].heading_path == ['图书馆']
 
 
+def test_mineru_ignores_empty_text_blocks_when_page_has_real_content():
+    from app.adapters.pdf import parse_content_list
+
+    document = parse_content_list([
+        {'type': 'text', 'text': '', 'page_idx': 0},
+        {'type': 'text', 'text': '真实正文', 'page_idx': 0},
+    ], page_count=1)
+
+    assert [block.text for block in document.blocks] == ['真实正文']
+
+
 @pytest.mark.parametrize('items,code', [
     ([{'type': 'text', 'text': 'no page'}], 'PDF_PARSE_INVALID'),
     ([{'type': 'text', 'text': 'x', 'page_idx': 2}], 'PDF_PARSE_INVALID'),

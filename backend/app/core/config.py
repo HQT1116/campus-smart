@@ -74,6 +74,8 @@ class Settings(BaseSettings):
     checkpoint_characters: int = Field(default=1024, ge=1)
     intent_enabled: bool = False
     intent_timeout_seconds: float = Field(default=5, gt=0, le=30, allow_inf_nan=False)
+    intent_llm_timeout_seconds: float = Field(default=3.5, gt=0, le=20, allow_inf_nan=False)
+    intent_semantic_timeout_seconds: float = Field(default=2, gt=0, le=10, allow_inf_nan=False)
     intent_min_confidence: float = Field(default=0.70, gt=0, le=1, allow_inf_nan=False)
     intent_input_max_tokens: int = Field(default=6000, ge=256)
     agent_enabled: bool = False
@@ -102,6 +104,8 @@ class Settings(BaseSettings):
     agent_max_tool_calls: int = Field(default=4, ge=1, le=8)
     agent_timeout_seconds: float = Field(default=30, gt=0, le=60)
     tool_timeout_seconds: float = Field(default=5, gt=0, le=10)
+    tool_retry_max_attempts: int = Field(default=3, ge=1, le=4)
+    tool_retry_backoff_seconds: float = Field(default=.5, ge=0, le=5, allow_inf_nan=False)
     tool_result_max_bytes: int = Field(default=12000, ge=256, le=32000)
     mcp_enabled: bool = False
     mcp_venue_url: str = 'http://127.0.0.1:8101/api/v1/mcp'
@@ -119,6 +123,8 @@ class Settings(BaseSettings):
     mcp_server_max_in_flight: int = Field(default=8, ge=1, le=8)
     mcp_wire_max_bytes: int = Field(default=65536, ge=1024, le=65536)
     mcp_knowledge_timeout_seconds: float = Field(default=15, gt=0, le=20, allow_inf_nan=False)
+    mcp_knowledge_import_max_bytes: int = Field(default=20 * 1024 * 1024, ge=1024, le=50 * 1024 * 1024)
+    mcp_knowledge_import_timeout_seconds: float = Field(default=900, gt=0, le=1800, allow_inf_nan=False)
     academic_enabled: bool = False
     academic_tool_timeout_seconds: float = Field(default=20, gt=0, le=20, allow_inf_nan=False)
     academic_timeout_seconds: float = Field(default=60, gt=0, le=60, allow_inf_nan=False)
@@ -153,6 +159,7 @@ class Settings(BaseSettings):
     rag_timeout_seconds: float = Field(default=12, gt=0)
     rag_import_timeout_seconds: float = Field(default=900, gt=0)
     rag_import_lease_seconds: int = Field(default=960, ge=1)
+    rag_upload_max_bytes: int = Field(default=20 * 1024 * 1024, ge=1024, le=50 * 1024 * 1024)
     mineru_python: str = ''
     mineru_timeout_seconds: float = Field(default=300, gt=0)
     mineru_model_source: Literal['modelscope', 'huggingface', 'local'] = 'modelscope'
@@ -176,6 +183,25 @@ class Settings(BaseSettings):
     rerank_startup_timeout_seconds: float = Field(default=60, gt=0, le=120)
     rag_neighbors_enabled: bool = False
     rag_neighbor_max_chunks: int = Field(default=10, ge=1, le=10)
+    knowledge_read_max_steps: int = Field(default=3, ge=1, le=3)
+    knowledge_read_timeout_seconds: float = Field(default=12, gt=1, le=30, allow_inf_nan=False)
+    knowledge_read_context_tokens: int = Field(default=4000, ge=512, le=12000)
+
+    @field_validator('rag_import_root', 'rag_data_dir', 'chroma_persist_dir',
+                     'memory_chroma_persist_dir', mode='before')
+    @classmethod
+    def resolve_project_paths(cls, value):
+        """Resolve configured relative data paths from the repository root.
+
+        The platform is commonly started from the project root while the
+        Knowledge Server CLI is started from ``backend/``. Treating ``.data``
+        as a process-current working directory made the two processes use
+        different Chroma, MinerU config, and model-cache directories.
+        """
+        if value is None:
+            return value
+        path = Path(value)
+        return path if path.is_absolute() else ROOT / path
 
     @field_validator('rag_max_cosine_distance', mode='before')
     @classmethod
@@ -215,7 +241,8 @@ class Settings(BaseSettings):
             if not self.intent_enabled or not self.multi_agent_enabled:
                 raise ValueError('PLANNER_LOOP_ENABLED requires INTENT_ENABLED and MULTI_AGENT_ENABLED')
             required=(self.intent_timeout_seconds+self.memory_summary_timeout_seconds
-                +(self.planner_max_rounds+1)*self.planner_review_timeout_seconds
+                +(self.planner_max_rounds+2)*self.planner_review_timeout_seconds
+                +self.tool_retry_backoff_seconds*1.2
                 +self.planner_max_rounds*math.ceil(self.planner_max_tasks_per_round/self.multi_agent_max_concurrency)*self.multi_agent_task_timeout_seconds
                 +self.planner_compose_timeout_seconds+self.orchestration_finalize_reserve_seconds)
             if required>self.chat_total_timeout_seconds or self.run_lease_seconds<self.chat_total_timeout_seconds+30:

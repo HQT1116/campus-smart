@@ -1,55 +1,106 @@
-# API 与领域模型设计
+# API 与领域模型
 
-2026-12-21 MCP/学术增量已实现、默认关闭：四独立/api/v1/mcp端点使用原生JSON-RPC，应用HTTP envelope保持；路由v2、metadata v5三形态、academic_result与paper证据已接入，旧v1–v4严格保留。单次票据由网关签发，GET恢复不执行工具。 见 [实施记录](../implementation-mcp.md)、[MCP设计](mcp-tools.md) 和 [学术设计](academic-agent.md)。下文原阶段范围保持历史含义。
+## 通用约定与身份
 
-2026-12-21模型接口统一为retrieve_memory(MemoryRetrievalArgs)及ReAct memory_retrieve，返回私人MemoryRetrievalResult；Recall决策kind=retrieve。统一五种mode、targets、改写/关键词/时间/范围/角色/limit/return_fields/cursor，结果含items.fields、total_matches或candidate_count、retrieval_id/query_id、分页与完整性标记，交付前按服务端query_id重新SQL核验。MemoryObservation容纳该结果；两类模型请求带current_time/user_timezone，Recall另有剩余额度。memory_activity新增operation=retrieve，公开步骤映射tool/retrieve_memory；安全状态/数量/固定activity_id等可见，无查询条件、正文、记忆/来源ID或游标。HTTP路由与metadata v1–v4不变；新能力表只展示统一检索及来源读取，旧动作保留运行时解析兼容。详见 [统一契约](unified-memory-retrieval.md)，旧 [历史查询契约](three-level-memory.md#66-通用原始对话条件查询2026-12-21-范围修正) 保留兼容说明。
+FastAPI 路由负责参数、身份依赖和协议转换，领域规则在 services，存储在 repositories，LLM/Embedding/Redis/向量库/MCP 在 adapters。外部 API 前缀 `/api/v1`，JSON 使用 snake_case，成功/错误采用 `{data,error,request_id}`；错误至少 code/message/request_id，可附安全 details。Schema 拒绝未知业务字段，不能将自由文本驱动状态机。
 
-2026-12-20 情景来源原文回查已实现：模型内部只读 read_memory_source 仅接受同消费者同父run已检索情景的 memory_id/offset/limit；SQL核验来源，分页并明确标记超长片段。无新增HTTP接口、表或迁移。memory_activity.operation扩展read_source，SSE/历史/run只恢复数量、状态和安全错误码，不携带原文或来源ID；metadata v1–v4不变。完整契约见 [三级记忆来源回查](three-level-memory.md#64-情景来源原文回查2026-12-18-增量)。
+开发环境从 `X-Demo-User-Id` 取得演示身份（缺省 demo-user），仅允许1–64位 ASCII 字母、数字、下划线、连字符；不信任正文 user_id。非 development 返回 AUTH_REQUIRED/401，正式账号/登录未实现。私人会话、run、消息、预览和记忆在读取/操作时校验归属；不存在和越权统一404。公共知识库目前没有按上传者隔离的 ACL。
 
-2026-12-17 三级记忆契约已实现，默认关闭：见 [技术方案](three-level-memory.md#8-数据模型与迁移) 和 [实施记录](../implementation-three-level-memory.md)。0007新增会话工作策略/边界及5张记忆表。GET /api/v1/memories（kind/page/page_size）、GET /api/v1/memories/{memory_id}、PATCH /api/v1/memories/preferences/{preference_key}、DELETE /api/v1/memories/{memory_id}已接入服务端身份；更正/删除带UUID Idempotency-Key和expected_version。新增memory_status SSE及消息/run的memory_activity安全字段，保持metadata v1–v4。参数400、越权404、版本/幂等冲突409、依赖失败503。源码和本机库均0007（2026-12-18备份迁移）；其他环境先迁移后启动。
+通用状态：参数400、身份401、资源404、冲突409、依赖/模型故障通常503；没有所有超时一律504的约定。SSE 已开始后以 error 事件结束，不改 HTTP 状态。health 是存活探针，不能代表依赖就绪。
 
-2026-12-17协议总览：metadata v1为旧knowledge，v2为auto单目标，v3为M1，v4为M2a批次/步骤/报告；幂等指纹仍为v2。0005增加ToolCall.task_id，0006增加ToolCall.step_no与AgentStep。0007增加跨会话记忆表与管理API；以下早期阶段“无迁移”只适用于该阶段。
+## HTTP 总表
 
-2026-12-17 M2a已实现、默认关闭：Planner分批规划/复评/合并与有界重规划、子Agent统一结构化ReAct、可信结果/证据和跨批绑定；新增metadata v4、批次/步骤SSE与0006审计。旧显式/单目标与M1继续兼容。实际模块、接口投影、验证与限制见 [设计](planner-react-orchestration.md) 和 [实施记录](../implementation-planner-react.md)。代码默认关闭不等于本机未启用：本机数据库已于2026-12-18升级至0007，用户当前配置已开启M2a并反馈简单试用可用；默认值、磁盘配置与验收范围见 [交接](../HANDOFF.md)。三级记忆已实现、默认关闭；源码和本机库均0007，见 [实施记录](../implementation-three-level-memory.md)。
+下表省略 /api/v1；UUID 路径由 Schema 校验。字段定义以 backend/app/schemas 与路由实际响应为准，OpenAPI 只覆盖公开 HTTP，内部模型/MCP 协议另见模块设计。
 
-更新日期：2026-12-17（原单目标/路由设计正文保留2026-12-16阶段边界）。本文件汇总当前契约及专业 Agent/auto 增量；历史实施数字见各模块实施记录，开发进度见 [ROADMAP](../ROADMAP.md)。
+| 方法与路径 | 关键输入 | 行为与响应 |
+| --- | --- | --- |
+| GET /health | 无 | data.status=ok，仅存活 |
+| POST /conversations | 可选 title | 本人新会话 |
+| GET /conversations | page=1,page_size=20（最多100） | 本人分页会话 |
+| GET /conversations/{id}/messages | limit=50（最多100）,可选 before_seq | 本人消息及安全 metadata/工具/记忆活动 |
+| POST /chat/stream | conversation_id,client_request_id,message,answer_mode | POST SSE，一个父运行 |
+| GET /chat/runs/{id} | 无 | 本人运行、消息和恢复投影，只读 |
+| POST /intent/route | conversation_id,message | 仅路由决策，不创建消息/运行/业务 |
+| GET /venues | 无 | 公共场馆 |
+| POST /venues/{id}/availability | date | 合法日期的时段状态 |
+| GET /reservations | 无 | 本人最近预约，最多100 |
+| GET /bills | 无 | 本人最近账单，最多100 |
+| POST /reservations/preview | venue_id,date,start_time,end_time,可选 conversation_id | 完整预约快照 |
+| POST /bills/preview | bill_type,amount,due_date,可选 conversation_id | 完整账单快照 |
+| POST /reservations/confirm | preview_id,confirmed,idempotency_key | 幂等确认预约 |
+| POST /bills/confirm | 同上 | 幂等确认账单 |
+| GET /business/previews | 可选 conversation_id | 本人预览列表 |
+| GET /business/previews/{id} | 无 | 本人预览及已提交结果 |
+| POST /business/previews/{id}/cancel | 无 | 取消待确认预览，不撤销已确认结果 |
+| GET /knowledge/documents | 无 | knowledge_base_revision 和资料版本状态 |
+| POST /knowledge/documents/upload | multipart file/source_key/title/可选 source_url | 成功201，导入状态；可带 Idempotency-Key |
+| GET /knowledge/imports/{key} | UUID 幂等键 | 原请求收据，不重放导入 |
+| GET /knowledge/chunks/{id} | 无 | 启用公共资料已发布/退役片段，无本机路径 |
+| GET /memories | kind,page,page_size,可选 conversation_id | 本人情景/全局偏好分页 |
+| GET /memories/{id} | 无 | 本人详情和来源信息 |
+| PATCH /memories/preferences/{key} | value,expected_version；UUID Idempotency-Key | 更正偏好，开放 snake_case 类别 |
+| DELETE /memories/{id} | expected_version；UUID Idempotency-Key | 删除长期记忆，不删消息 |
 
-多 Agent M1 已实现，默认关闭：请求仍为原 auto，独立 intent/route 只读边界不变；metadata v3、规划/任务 SSE、可空 ToolCall.task_id 与 Alembic 0005_tool_task_id 已加入代码。沿用一个父 run/assistant、幂等 v2、服务端身份和独立 HTTP 确认。本机库已为0007；其他环境启动新后端前先核对并应用head。当前开关/验收见交接。完整字段、状态/权限和旧版本兼容见 [技术设计](multi-agent-orchestration.md)，验证见 [实施记录](../implementation-multi-agent.md)。
+聊天 message trim 后非空、最多8000字符；conversation_id/client_request_id 为 UUID，未知字段拒绝。工作台固定 auto，服务端为旧客户端保留 chat/knowledge/tools/auto，字段缺省仍为 chat。每会话只允许一个活动 run，(conversation_id,client_request_id) 唯一；v2 指纹含会话、模式和规范化文本，同 key 不同正文冲突。重复已完成请求恢复结果，不再请求模型或工具。
 
-## 边界
+业务 confirmed 必须严格布尔 true；key 为1–64位 `[A-Za-z0-9_-]`，不是强制 UUID（前端使用 UUID）。输入金额单位元，正数不大于100000、最多两位小数，类型 facility_fee/utilities/other；可信运行输出 amount_cents 为整数分，SQL 使用 Numeric(12,2)。日期按 Asia/Shanghai 禁止过去，预约只有18:00–19:00、19:00–20:00固定时段。preview 10分钟有效；字段变更要新预览。
 
-FastAPI 路由只负责协议转换和依赖注入；领域服务负责会话、预约、账单和工具调用规则。响应采用稳定的 `{data, error, request_id}` 结构。
+上传 source_key 为1–191字符且以字母/数字开头，只含 ASCII 字母数字、/、_、-、.；title 1–200字符，source_url 最多2000，只允许带 hostname、无凭据的 HTTP(S)。这里只校验 URL 语法，服务不主动抓取该 URL。平台本地可省略上传 key，工作台始终发送；MCP 转发要求 UUID key。相同 key 同请求恢复收据，key 被不同内容使用冲突；新版本重导入使用新 key。
 
-## 核心模型
+记忆 kind 为 episodic/preference，默认 page=1/page_size=20，上限100。带 conversation_id 返回该会话情景与全局偏好；未带范围的管理查询遵循本人权限，前端无会话时只请求 preference。PATCH 类别 key 1–64位 snake_case，value 1–80字符并限制敏感类别；expected_version 与幂等正文冲突返回409。模型内部检索不是这些管理 API。
 
-当前模型为MemoryUserState、MemoryCompaction、MemoryRecord、MemoryOperation、MemoryAccessAudit，以及Conversation、Message、ChatRun、RAG 知识库模型、ToolCall、AgentStep、Venue、BusinessDraft、BusinessPreview、Reservation、Bill、BusinessEvent。User 与通用 AuditEvent 尚未实现。私人资源必须有可校验的用户归属；消息通过会话和运行关联用户。业务 idempotency_key 保存在 BusinessPreview，结果以 preview_id 关联，不在 Reservation/Bill 重复保存；聊天运行用 (conversation_id, client_request_id) 去重。状态由服务端约束，禁止用模型自由文本驱动状态机。
+## SSE 与历史版本
 
-实现状态（2026-12-15）：已落库聊天、RAG、ToolCall（0003），以及阶段 5 的 Venue、BusinessDraft、BusinessPreview、Reservation、Bill、BusinessEvent（0004）。User/正式认证和通用 AuditEvent 留到后续；业务为持久化模拟数据。幂等键保存在 BusinessPreview，与结果及业务审计同事务提交。
+所有事件必须 event 名与 JSON type 相同，带合法 conversation_id/run_id 和递增 event_seq。心跳注释不参与业务序列。accepted 绑定持久消息，message_delta 是文本增量；tool_start/tool_result 只有安全摘要，error 与 done 互斥。done 仅在回答成功持久化后产生，EOF 本身不算完成。
 
-阶段 5 接口变更：POST /reservations/preview、/bills/preview 返回 preview_id/kind/fields/status/expires_at/result/simulated；完整业务字段保存为 fields 快照，可选 conversation_id 需归属校验。POST confirm 仅接收 preview_id、confirmed=true（严格布尔值）、idempotency_key，拒绝旧业务字段正文。新增 GET /reservations、GET /business/previews（可按 conversation_id 筛选）、GET /business/previews/{preview_id}、POST /business/previews/{preview_id}/cancel。业务列表最近 100 条；私人资源只返回本人，不存在与越权预览统一 404。见 [业务实施记录](../implementation-business.md)。
+| 事件族 | 用途 |
+| --- | --- |
+| accepted/message_delta/error/done | 运行绑定、文本、失败与完成 |
+| routing_result/agent_start | 决策与实际分派，不能互相冒充 |
+| retrieval_result/academic_result | 本轮来源状态与证据投影 |
+| tool_start/tool_result | 工具名、调用ID、状态、耗时、安全错误 |
+| orchestration_start/task_* | M1 计划与任务 |
+| round_*/agent_step_*/planner_* | M2a 批次、步骤和复评 |
+| memory_status/memory_activity | 记忆维护/读取数量与安全状态 |
 
-聊天前创建会话，随后通过 `POST /chat/stream` 提交当前文本；`GET /chat/runs/{run_id}` 提供断线后的状态快照。同一会话一次只接受一个生成运行，SSE 事件名与 JSON `type` 一致，`done` 仅在回答成功持久化后产生。字段、分页、缓存和异常规则以 [聊天与记忆设计](chat-and-memory.md) 为准。
+完整字段及转换分别见 [聊天](chat-and-memory.md)、[编排](planner-react-orchestration.md)、[记忆](three-level-memory.md)、[学术](academic-agent.md)。前端按协议解码；字段/状态无效必须报错，不能按未知字段默认成功。中断后 GET 历史和 run，不自动重复 POST。
 
-## 当前聊天与 RAG 契约
+消息 metadata 版本：v1=旧 knowledge；v2=四域单目标 auto；v3=M1；v4=M2a；v5=支持学术的统一包装。v5 execution_kind 为 single/independent_parallel/planner_loop，state 保持分支类型；学术开关启用后所有新 auto 写 v5，旧版字段仍严格。显式普通聊天可为 null。工具和记忆活动由审计读取投影，不任意塞入引用 metadata。
 
-2026-12-16 新增独立 POST /api/v1/intent/route：正文 conversation_id/message，返回 IntentRoute（single_agent/multi_agent/clarification、intents、target_agents、独立 scores、reason_code、source、elapsed_ms、context_version、execution_status=not_dispatched）。复用服务端身份，先校验会话归属；默认 INTENT_ENABLED=false。仅作决策，不创建 ChatRun/消息或业务状态，不改现有聊天幂等。完整类型和错误见 [意图路由设计](intent-routing.md)。
+## 领域模型与事实边界
 
-聊天请求可选 answer_mode=chat|knowledge|tools|auto，默认 chat。版本 2 幂等指纹包括会话、模式和规范化文本，旧版本仅按旧规则匹配 chat。knowledge 模式的 retrieval_result 在证据元数据持久化后、文本前返回 status、knowledge_base_revision、sources、degraded_steps；done 返回 answer_status 和 cited_source_ids。历史/快照通过消息 metadata 恢复来源，完成状态仍以最终事务提交为前提。tools 模式使用六项静态查询/预览工具，确认不注册为模型工具。
+| 分组 | 模型与职责 |
+| --- | --- |
+| 聊天 | Conversation（归属/版本/工作边界）、Message（seq/角色/状态/metadata）、ChatRun（幂等/租约/终态） |
+| 知识库 | KnowledgeBase/KnowledgeDocument/KnowledgeVersion/KnowledgeChunk/KnowledgeImport：逻辑资料、活动版本、内容/流水线指纹、顺序位置和来源 |
+| 工具与步骤 | ToolCall：参数摘要、状态、task_id/step_no；AgentStep：一次 ReAct 动作及安全观测摘要 |
+| 模拟业务 | Venue、BusinessDraft、BusinessPreview、Reservation、Bill、BusinessEvent |
+| 长期记忆 | MemoryUserState、MemoryCompaction、MemoryRecord、MemoryOperation、MemoryAccessAudit、MemoryProfileJob |
 
-新增 `GET /api/v1/knowledge/chunks/{chunk_id}`，鉴权后读取公共库中仍启用文档的已发布/退役片段；其他情况统一 404，不返回本机路径。无证据为 completed 的资料不足答复，技术失败为 failed/error。详细字段见 [RAG 设计](rag.md)。
+业务 key 保存在预览，与结果和事件同事务；结果通过 preview_id 关联，不另存一份 key。草稿是槽位状态，预览是不可变待确认快照，预约/账单才是提交结果。预览不能充当时段锁，取消预览不能撤销结果。
 
-2026-12-15 3C：retrieval_result 可附 needs_clarification:boolean；degraded_steps 枚举为 rewrite_unavailable、bm25_unavailable、dense_unavailable、rerank_unavailable。非空降级列表写入消息 metadata 并由历史/快照恢复。需要澄清时 status=no_evidence，保存 completed/insufficient_evidence 的追问，无事实生成。其余来源字段、端点与数据库结构不变。
+知识库 SQL 是版本和权限事实，Chroma 只是可重建检索索引；新向量可读并核验后才切换活动版本，失败不覆盖旧版。归档原件/parsed 正文用于来源和重建，不只保存向量。公共索引和私人记忆索引必须分离。启用 MCP 时公共库由 Knowledge Server 唯一打开，平台不双持有本地 Chroma。
 
-## 专业 Agent 与 auto 接口（已实现）
+记忆压缩先提取、索引、核验再激活 SQL 和推进工作边界；索引失败不能造成原文不可见。人工更正、删除和版本由 SQL 约束，检索交付前再核验，不能让过期向量绕过删除或权限。
 
-专业 Agent 与单意图 auto 的完整契约见 [新设计](specialist-agents-and-auto-chat.md)。已扩展 ChatRequest.answer_mode 为 chat|knowledge|tools|auto，默认仍 chat；不新建聊天端点。ChatService 在一次幂等运行内接受请求后分类，再通过静态注册表执行单目标。澄清只保存提示；多意图在新开关关闭时提示拆分，开启后按PLANNER_LOOP_ENABLED选择M1或M2a。独立 intent/route 仍只读。
+当前没有 User 账号表、通用 AuditEvent 总线或真实支付表。不同领域审计分别持久化，不代表已实现全站审计查询后台。
 
-已新增 routing_result/agent_start SSE，auto done 带 execution 摘要，error 通过结构化错误与快照恢复终态。该单目标阶段 auto metadata schema_version=2（routing/execution/knowledge/preview_ids），旧 knowledge v1 保留；不增加表、列、迁移或指纹版本，现有 payload_hash_version=2 继续包含请求模式。源码与测试已覆盖上述单目标契约；M1/v3与M2a/v4另见开头总览，当前本机配置与进程边界见交接；验证见 [实施记录](../implementation-specialist-agents-auto.md)。
+## Alembic 与升级
 
-## 通用错误约定
+数据库结构仅通过迁移变更，应用启动不 create_all。当前源码 head：`0009_knowledge_import`；完整链：
 
-2026-12-15 阶段 4：聊天 answer_mode 增加 tools；AGENT_ENABLED 关闭时接受运行前返回 AGENT_NOT_CONFIGURED。新增 Alembic 0003_tool_calls 和 ToolCall 模型；tool_start/tool_result 携带 tool_call_id/tool_name/status/elapsed_ms/error_code/message。历史和快照的消息增加 tool_calls（无记录为空数组），按会话和用户归属读取。GET /bills 去掉身份/创建时间字段，返回标准化本人账单；availability 增加真实 ISO 日期校验。详见 [Agent 设计](agent-orchestration.md)。
+| revision | 增量 |
+| --- | --- |
+| 0001_chat_memory | 会话、消息、运行 |
+| 0002_rag | 公共知识库、版本、片段 |
+| 0003_tool_calls | 工具审计 |
+| 0004_business | 模拟业务、草稿、预览和事件 |
+| 0005_tool_task_id | 多任务工具关联 |
+| 0006_agent_steps | 步骤审计及 step_no |
+| 0007_three_level_memory | 工作边界、情景/偏好、操作和访问审计 |
+| 0008_profile_memory | 跨会话画像任务与关联 |
+| 0009_knowledge_import | 导入幂等键/请求指纹与状态收据 |
 
-错误包含 code、message、request_id，可在 details 中返回恢复所需运行信息。当前 API 参数错误为 400，非开发环境无正式身份为 401，资源不存在或不属于本人为 404，冲突为 409，依赖不可用/模型超时为 503；没有统一“超时必定 504”的实现。私人会话、消息、运行和业务预览对“无权访问”与“不存在”统一返回 404。流开始后使用 SSE error 表达异常，不再修改 HTTP 状态。/health 仅返回存活状态。
+即使关闭新功能，新 ORM 也可能读取新列；升级前备份，核对 current 后执行 upgrade head，不以文档中的历史本机状态替代实际查询。0009 的文件名带 idempotency，revision 不带。恢复和回退保留读取旧 metadata 的代码与表结构；已有新版记录时不能直接换成不识别它的旧客户端。
 
-2026-12-21画像增量：PATCH偏好key采用1–64字符snake_case开放类别，保留内置值域并拒绝敏感类别名称；memory_activity.operation新增profile。0008新增memory_profile_jobs及两处profile_job_id关联，无新HTTP路由。本人权限、版本/幂等和错误结构保留，见 [画像设计](profile-memory-cadence.md)。
+命令统一见 [运行手册](../deployment.md)。迁移测试的固定旧 head 断言与真实服务故障应分别报告，不能修改历史迁移来让文档看似一致。

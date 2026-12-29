@@ -73,6 +73,33 @@ async def test_import_records_original_lines_and_duplicate_skips_embedding(inges
     duplicate = await service.ingest(path, 'sports/policy', '场馆规则', 'https://campus.example/policy')
     assert duplicate['status'] == 'unchanged' and duplicate['version_id'] == result['version_id']
     assert len(embedding.calls) == calls
+    listing = await repo.list_documents()
+    assert listing['knowledge_base_revision'] == 1
+    assert listing['items'][0]['source_key'] == 'sports/policy'
+    assert listing['items'][0]['active'] is True
+    assert listing['items'][0]['status'] == 'ready'
+
+
+async def test_active_catalog_and_reading_exclude_failed_replacement_and_disabled_docs(ingestion):
+    service,repo,embedding,vector,root=ingestion
+    path=root/'reading.md'
+    path.write_text('# 方案\n\n## 细节\n可执行步骤。\n\n# 附录\n参考内容。',encoding='utf-8')
+    ready=await service.ingest(path,'reading','已发布标题')
+    rows,total=await repo.document_chunks(ready['version_id'],limit=1)
+    assert total>1 and rows[0]['chunk_index']==0
+    later,_=await repo.document_chunks(ready['version_id'],offset=1,limit=1)
+    assert later[0]['chunk_index']>rows[0]['chunk_index']
+    section,_=await repo.document_chunks(ready['version_id'],heading_path=['方案'])
+    assert all(r['heading_path'][0]=='方案' for r in section)
+    embedding.fail=True
+    path.write_text('# 新方案\n更新但失败。',encoding='utf-8')
+    with pytest.raises(AppError): await service.ingest(path,'reading','未发布标题')
+    assert (await repo.published_catalog())[0]['title']=='已发布标题'
+    assert await repo.published_version(ready['document_id'])==ready['version_id']
+    await repo.disable('reading')
+    assert await repo.published_catalog()==[]
+    assert await repo.published_version(ready['document_id']) is None
+    assert await repo.document_chunks(ready['version_id'])==([],0)
 
 
 async def test_failed_cleanup_remains_recoverable_and_leaves_published_versions(ingestion):
@@ -294,3 +321,53 @@ async def test_import_timeout_marks_failed_and_keeps_previous_version(ingestion)
     assert error.value.code == 'DOCUMENT_PARSE_TIMEOUT'
     assert (await repo.snapshot())['version_ids'] == [first['version_id']]
     assert (await repo.status('policy'))[0]['status'] == 'failed'
+
+
+@pytest.mark.parametrize('extension', ['.md', '.txt', '.pdf'])
+async def test_pipeline_upgrade_reimports_unchanged_source_and_preserves_old_refs(ingestion, extension):
+    import hashlib
+    import json
+    service, repo, embedding, vector, root = ingestion
+    path = root / ('upgrade'+extension)
+    if extension == '.pdf':
+        from test_pdf_ingestion import PdfParser, pdf_bytes
+        service.pdf_parser = PdfParser()
+        path.write_bytes(pdf_bytes())
+    else:
+        path.write_text('新版切片应重新组织相同原件。', encoding='utf-8')
+    first = await service.ingest(path, 'upgrade', '升级资料')
+    old_ids = [c['id'] for c in await repo.version_chunks(first['version_id'])]
+    # Represent a ready version from the previous deployed pipeline.
+    async with repo.db.session() as session, session.begin():
+        version = await session.get(KnowledgeVersion, first['version_id'])
+        config = dict(version.config_snapshot)
+        if extension == '.pdf':
+            config.update(cleaner='pdf-blocks-v1', chunker='pdf-block-pages-v1')
+        else:
+            config.update(parser='text-v1', cleaner='lines-v1', chunker='sections-v1')
+        version.config_snapshot = config
+        version.pipeline_fingerprint = hashlib.sha256(json.dumps(config, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    second = await service.ingest(path, 'upgrade', '升级资料')
+    assert second['status'] == 'ready' and second['version_id'] != first['version_id']
+    assert second['document_id'] == first['document_id'] and second['version'] == 2
+    assert (await repo.snapshot())['version_ids'] == [second['version_id']]
+    for chunk_id in old_ids:
+        assert (await repo.chunk(chunk_id))['version_status'] == 'retired'
+    calls = len(embedding.calls)
+    assert (await service.ingest(path, 'upgrade', '升级资料'))['status'] == 'unchanged'
+    assert len(embedding.calls) == calls
+
+
+async def test_structure_failure_preserves_published_document(ingestion):
+    service, repo, embedding, vector, root = ingestion
+    path = root / 'code.md'
+    path.write_text('已发布的正文。', encoding='utf-8')
+    first = await service.ingest(path, 'code', '代码示例')
+    old_ids = list(vector.rows)
+    path.write_text(chr(96)*3+'python\n'+'x'*151+'\n'+chr(96)*3, encoding='utf-8')
+    with pytest.raises(AppError) as caught:
+        await service.ingest(path, 'code', '代码示例')
+    assert caught.value.code == 'DOCUMENT_LIMIT_EXCEEDED'
+    assert (await repo.snapshot())['version_ids'] == [first['version_id']]
+    assert list(vector.rows) == old_ids
+    assert (await repo.status('code'))[0]['error_code'] == 'DOCUMENT_LIMIT_EXCEEDED'

@@ -101,3 +101,31 @@ async def test_disguised_pdf_is_rejected_before_parser(ingestion):
         await service.ingest(path, 'fake', 'Fake')
     assert error.value.code == 'PDF_INVALID'
     assert service.pdf_parser.calls == 0 and not embedding.calls
+
+
+async def test_pdf_merged_pages_and_code_survive_sql_and_vector_boundary(ingestion):
+    from app.adapters.pdf import parse_content_list
+    service, repo, embedding, vector, root = ingestion
+    parser = PdfParser()
+    body = '    first = 1\n\n    second = first + 1'
+    async def parse(source, output):
+        return parse_content_list([
+            dict(type='text', text='设计', text_level=1, page_idx=0),
+            dict(type='text', text='同章节第一页说明。', page_idx=0),
+            dict(type='list', list_items=['同章节第二页步骤。'], page_idx=1),
+            dict(type='code', code_body=body, page_idx=1),
+        ], 2)
+    parser.parse = parse
+    service.pdf_parser = parser
+    path = root / 'merged.pdf'
+    path.write_bytes(pdf_bytes())
+    ready = await service.ingest(path, 'merged', '设计资料')
+    chunks = await repo.version_chunks(ready['version_id'])
+    assert [(c['page_start'], c['page_end']) for c in chunks] == [(1, 2), (2, 2)]
+    assert chunks[0]['content'] == '同章节第一页说明。\n\n- 同章节第二页步骤。'
+    assert body in chunks[1]['content']
+    assert chunks[0]['next_chunk_id'] == chunks[1]['id'] and chunks[1]['previous_chunk_id'] == chunks[0]['id']
+    assert vector.rows[chunks[0]['id']]['page_end'] == 2
+    archive = service.settings.rag_data_dir / 'versions' / ready['version_id']
+    parsed = json.loads((archive / 'parsed.json').read_text(encoding='utf-8'))
+    assert parsed['blocks'][-1]['block_type'] == 'code' and parsed['blocks'][-1]['text'] == body

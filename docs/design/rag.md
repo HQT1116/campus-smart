@@ -1,31 +1,8 @@
-# RAG 知识库问答技术设计
+# 公共知识库：导入、结构切片、检索与阅读
 
-2026-12-21 MCP/学术增量已实现、默认关闭：knowledge_server与RemoteRagService已接入；MCP开启时公共Chroma/Embedding/重排由knowledge_server持有，后端不重复加载。有限工作历史通过私密票据传递，改写先占父预算；原文代理与来源/历史恢复保持。私人记忆及论文不混入公共库。 见 [实施记录](../implementation-mcp.md)、[MCP设计](mcp-tools.md) 和 [学术设计](academic-agent.md)。下文原阶段范围保持历史含义。
+当前支持 UTF-8 Markdown/TXT 和 PDF；Word、网页抓取及论文全文下载未实现。工作台“知识库”统一上传，本地模式由平台执行，MCP 模式由 Knowledge Server 执行；Agent 只能查询已发布内容，不能管理资料。
 
-来源版本：旧knowledge/v1及auto单目标/v2使用[S1]，M1/v3按任务恢复来源，M2a/v4以e1…e64建立整轮证据并显示[E1]，以对应编排设计为准。公共RAG索引不得直接混入私人情景记忆。
-
-2026-12-20现状：M2a与三级记忆均已实现，代码默认关闭。Planner分批规划/复评/合并、子Agent结构化ReAct、可信结果与跨批绑定见 [设计](planner-react-orchestration.md) 和 [实施记录](../implementation-planner-react.md)。本机数据库已于2026-12-18备份迁移至0007；跨会话情景/可选偏好、主动搜索及命中后原文回查见 [三级记忆设计](three-level-memory.md)。私人记忆不作公共证据、业务参数绑定或确认。磁盘配置、启动阻塞与真实验证范围以 [交接](../HANDOFF.md) 为准。
-
-2026-12-15 Windows 运行兼容：本地重排使用异步子进程，Windows 源码启动采用不带 --reload、单 worker 的 Uvicorn；当前版本的 reload 模式使用不支持异步子进程的事件循环。重排启动遇到 NotImplementedError 时转换为 RERANK_UNAVAILABLE，由现有 lifespan 记录降级并继续提供 API，不因可选增强失败退出整个后端。该模式下重排请求继续按既有规则降级，日志提供启动模式提示。
-
-> 更新日期：2026-12-15。状态：3A 经用户确认可用，3B 真实文本/扫描 PDF 冒烟通过；3C 已接入改写、BM25/RRF、重排与邻块。充值后真实在线改写、混合检索/本地重排引用回答及重启后新检索无降级通过。正式质量测评与优化后置。验证及限制见 [RAG 实施记录](../implementation-rag.md) 和 [在线验收](../implementation-online.md)。依据《智能客服.md》、[PRD](../PRD.md) 和 [开发计划](../ROADMAP.md)。
-> 已确认：先完成向量检索问答闭环，再补查询改写、BM25/RRF、重排及相邻片段；Embedding 使用在线 API，服务与模型独立配置。其余初始参数为设计建议值，需通过资料样例和评测校准。
-
-## 1. 目标、边界与分步交付
-
-让学生在现有工作台询问校园制度、办理流程和场馆规则，系统从已导入资料检索证据，回答问题并展示可追踪来源。没有可靠证据时明确说明资料不足，不根据模型常识编造校内规定。
-
-知识库提供静态资料依据；实时场馆余量、个人账单和预约结果由后续业务工具提供。检索到“体育馆周一开放”不能据此声称某时段仍有空位或已经预约成功。
-
-| 步骤 | 交付内容 | 验收边界 |
-| --- | --- | --- |
-| 3A：向量问答闭环 | Markdown/纯文本导入、清洗切片、在线 Embedding、本地 Chroma、版本去重、资料回答、来源展示和恢复 | 真实资料可检索，引用可核对；无证据和依赖失败处理正确；不据此宣布第三阶段全部完成 |
-| 3B：PDF 与基础 RAG 验收 | MinerU PDF 解析适配、页码映射、文本和扫描样例验证、导入失败恢复 | 补齐 PRD 的 Markdown/PDF 范围，完成基础 RAG 阶段验收 |
-| 3C：检索增强 | 多轮查询改写、BM25、RRF、Cross-Encoder 重排、相邻片段、可选章节摘要索引 | 先完成各项功能及故障降级回归；功能跑通后统一比较质量、延迟和成本，分别记录实现与评测状态 |
-
-3C 保留《智能客服.md》的完整目标链路，逐项推进。ROADMAP 第三阶段的基础范围在 3A、3B 验收后完成；增强能力单独记录进度，不把接口预留视为已有实现。Word、网页抓取、图像问答、独立 MCP、复杂 Agent 编排、私人知识库和跨会话向量记忆留待后续。
-
-本设计选择“模块化单体内的 RAG 服务 + 可替换适配器”，先跑通真实向量检索，便于分别定位导入、向量化、召回和回答的问题。一次引入完整混合检索会扩大分词、评分、索引一致性和模型依赖的联调范围；先搭独立 MCP 又会增加协议与部署工作，两者不作为 3A 前提。
+安装、重启、原件重新导入见 [运行手册](../deployment.md)，跨进程认证见 [MCP](mcp-tools.md)，HTTP 总表见 [API](api-and-domain-model.md)。代码集中于 services/ingestion、document_chunking、rag、knowledge_reading 和 repositories/knowledge。
 
 ## 2. 架构与职责
 
@@ -69,22 +46,26 @@ flowchart TD
 
 代码遵循已有 `services/`、`adapters/`、`repositories/`、`models/` 分层。导入、检索、来源和消息元数据使用 Pydantic/TypeScript 契约；供应商输出、解析结果和模型输出必须校验，不能直接驱动状态变化。
 
-图表中的 DocumentParser/Chunker/Retriever/AnswerContextBuilder 是职责名称，不表示存在同名独立类；当前解析切片在 services/ingestion.py 与 adapters/pdf.py，检索流程在 RagService，最终上下文选择在 MemoryService.build_knowledge。下一模块应复用现有实现。
+图表中的 DocumentParser/Chunker/Retriever/AnswerContextBuilder 是职责名称，不表示存在同名独立类；当前解析切片在 services/ingestion.py 与 adapters/pdf.py，检索流程在 RagService，最终上下文选择在 MemoryService.build_knowledge。扩展时复用现有实现。
 
 ## 3. 资料范围与导入入口
 
 ### 3.1 管理方式
 
-首版由维护者通过本地导入入口管理公共校园资料，服务端配置固定知识库，例如 `campus-public`。学生只能查询已发布资料，不能通过聊天导入、覆盖或删除。
+公共校园资料支持工作台上传入口，服务端仍管理固定知识库，例如 `campus-public`。学生只能查询已发布资料；工作台上传使用服务端演示身份和受控 multipart 接口，不能通过聊天导入、覆盖或删除。启用 MCP 且由独立 knowledge_server 管理索引时，平台工作台仍使用同一个上传入口；平台校验后代理 multipart 请求，knowledge_server 在自己的边界内执行导入和发布。服务不可用时返回结构化错误，用户不需要关闭 MCP 或切换上传入口。
 
-已提供本地命令模块 `app.cli.knowledge`，输入为文件、稳定的 `source_key`、标题及可选公开来源 URL；输出 `document_id`、`version_id`、状态、片段数及结构化错误。维护操作包括导入、查询状态、失败版本重建和禁用。首版不增加 HTTP 上传或资料管理页面；可运行命令见 [实施与运行说明](../implementation-rag.md)。
+已提供本地命令模块 `app.cli.knowledge`，输入为文件、稳定的 `source_key`、标题及可选公开来源 URL；输出 `document_id`、`version_id`、状态、片段数及结构化错误。工作台新增 `POST /api/v1/knowledge/documents/upload` 和 `GET /api/v1/knowledge/documents`：上传接口接受 `file`、`source_key`、`title`、可选 `source_url`，只支持 `.md`、`.txt`、`.pdf`，单文件默认最多 20 MiB；服务端生成临时文件名并复用 `IngestionService`，请求结束后清理临时文件。列表接口只返回文档/版本状态、片段数和知识库 revision，不返回服务器路径或正文。维护操作仍包括导入、查询状态、失败版本重建和禁用。
 
 `source_key` 由维护者分配，例如 `sports/venue-policy`。同一制度改版沿用该标识，不只凭文件名猜测版本关系。来源 URL 仅作说明，不由导入器或模型自动抓取。
 
+工作台自动填充资料标识时，会把文件名转换为合法 ASCII 标识；无法保留有效 ASCII 前缀的中文文件名使用稳定的 `document-<hash>` 标识。用户手工修改时仍需遵守同一格式约束。
+
+`RAG_DATA_DIR`、`RAG_IMPORT_ROOT`、`CHROMA_PERSIST_DIR` 和私有记忆索引目录的相对值统一按项目根目录解析，避免平台从项目根启动、knowledge_server 从 `backend/` 启动时产生两套数据目录。
+
 ### 3.2 输入校验
 
-- 3A 接受 `.md`、`.txt`，编码 UTF-8，允许 BOM；编码错误明确失败。3B 增加 `.pdf`，同时核验文件特征及解析结果。
-- 建议单文件上限 20 MiB、PDF 上限 200 页、解析正文上限 200 万字符、单版本上限 5000 片段；超限停止，不静默截断。
+- 文本接受 .md/.txt，UTF-8允许BOM，编码错误明确失败；.pdf 同时核验文件特征及解析结果。
+- 当前导入单文件上限 20 MiB、PDF 上限 200 页、解析正文上限 200 万字符、单版本上限 5000 片段；超限停止，不静默截断。
 - 文件真实绝对路径必须位于配置的导入根目录内，拒绝目录穿越和指向根目录外的链接；只处理明确选择的文件，不执行正文或附件中的脚本。
 - 原始文件、解析产物及索引置于 `.data/rag/`，不提交。只有确认可公开的脱敏样例可进入测试资料目录。
 - 不导入学生身份、私人账单、真实预约或聊天记录；公共知识库边界不能代替未来的私人资料权限设计。
@@ -93,18 +74,18 @@ flowchart TD
 
 ### 4.1 解析契约
 
-解析器输出 `ParsedDocument` 和有序 `ParsedBlock`，包含正文、`block_type`、`heading_path`、原文位置以及可选页码。块类型区分标题、正文、列表、表格和公式。无有效正文返回 `DOCUMENT_EMPTY`。
+解析器输出 `ParsedDocument` 和有序 `ParsedBlock`，包含正文、`block_type`、`heading_path`、原文位置以及可选页码。块类型区分标题、正文、列表、代码、表格和公式。MinerU代码保留缩进、换行及独立类型。无有效正文返回 `DOCUMENT_EMPTY`。
 
-Markdown/纯文本直接解析，不为 3A 引入 OCR 或额外模型；Markdown 保留标题路径和行号，纯文本保留行号。PDF 由 MinerUAdapter 将所选版本的结构化输出转换成统一契约。界面使用从 1 开始的物理 PDF 页码，保留必要的原始页索引；不将物理页码冒充文件印刷页码。
+Markdown/纯文本直接解析，不引入OCR或额外模型；Markdown 保留标题路径和行号，纯文本保留行号。PDF 由 MinerUAdapter 将所选版本的结构化输出转换成统一契约。界面使用从 1 开始的物理 PDF 页码，保留必要的原始页索引；不将物理页码冒充文件印刷页码。
 
-MinerU 版本、运行模式、模型资源和调用格式按下方 3B 契约固定。解析使用独立进程、300 秒超时并终止超时进程树；聊天进程不等待导入。保留表格和公式的文本表达；扫描或表格不可读时报告质量问题，不将空正文、大面积乱码标为成功。
+MinerU 版本、运行模式、模型资源和调用格式按下方PDF契约固定。解析使用独立进程、300 秒超时并终止超时进程树；聊天进程不等待导入。保留表格和公式的文本表达；扫描或表格不可读时报告质量问题，不将空正文、大面积乱码标为成功。
 
-### 4.1.1 3B 实施契约（2026-12-14）
+### PDF 解析边界
 
 - 固定本地 MinerU 3.4.5 `pipeline` 后端、`auto` 方法和中文 OCR，使用独立 Python 环境，通过参数数组调用 CLI；不在 FastAPI 进程中加载解析模型，不通过 shell 执行资料内容。主环境仅新增 pypdf 6.x 用于独立进程预检页数和加密状态；不以纯文本提取代替 OCR。
 - `MinerUAdapter.parse(source_path, output_dir)` 返回 Pydantic `ParsedDocument`/`ParsedBlock`。消费该版本 `*_content_list.json`（非 v2 格式），按 `page_idx + 1` 保存物理页码；正文、标题、列表、HTML 表格和公式分别处理。表格转换成纯文本 Markdown，保留完整行、列和表头，公式保留文本。图片型正文无可用文字、空表格、大面积乱码明确失败。
 - 预检拒绝伪装 PDF、加密 PDF、超过 200 页及损坏文件；输出校验拒绝缺失/越界/逆序页码、未知正文结构、不完整 JSON 和超过正文/片段上限。不把解析产物行号当成 PDF 原始行号。
-- PDF 片段按块切分，不跨页合并；继承标题路径，保存 `page_start=page_end`，行号为空。保留跨页的前后片段链接，但本阶段不扩展相邻召回。已有来源 API/SSE 字段兼容，不改变端点或引入上传页面；SQL 已有页码列，无需迁移。
+- PDF 经共享结构切片器合并同章节相邻正文/列表，允许跨相邻物理页；标题、表格、代码、公式及非连续页形成边界。保存实际覆盖的page_start/page_end，行号为空。已有来源API/SSE字段兼容，SQL已有页码范围列，无需迁移。原按解析块逐片入库的规则由本约定替代。
 - 导入先验证根目录/类型/大小，再登记版本、归档原件并解析。解析器、方法、语言、模型资源标识纳入版本指纹；失败标记 failed、保留活动旧版。重复导入跳过解析和 Embedding。原件、原始 MinerU 输出、统一 `parsed.json` 和 `parsed.txt` 保存在版本目录。
 - 新增 `MINERU_PYTHON`、`MINERU_TIMEOUT_SECONDS=300`、`MINERU_MODEL_SOURCE=modelscope`、`MINERU_MODEL_REVISION=local-v1`。未配置/版本不匹配/依赖缺失返回 `PDF_PARSER_NOT_CONFIGURED` 或 `PDF_PARSER_UNAVAILABLE`；格式错误返回 `PDF_PARSE_INVALID`；扫描/表格不可读返回 `PDF_PARSE_QUALITY_FAILED`；超时返回 `DOCUMENT_PARSE_TIMEOUT`。只记录版本 ID、状态、错误类型和耗时，不记录解析正文或供应商完整输出。
 - 解析受单次 300 秒及导入总超时约束；取消和超时终止子进程树（Windows 使用系统进程树终止接口），不得遗留 OCR 任务；输出文件使用唯一版本目录，不跨目录读取。
@@ -124,13 +105,21 @@ MinerU 版本、运行模式、模型资源和调用格式按下方 3B 契约固
 4. 向量化输入包含文档标题、标题路径和正文，存储时分开；还需遵守实际供应商输入限制，超限进一步分片或明确报错，不隐式截断。
 5. 保存 `chunk_index`、`previous_chunk_id`、`next_chunk_id`，页码/行号取实际覆盖范围，无法定位时为空，不虚构位置。
 
-字符切片与聊天 token 预算不是同一计量。3A 不为每块调用 LLM 生成摘要；3C 的可选章节摘要只作为辅助召回信息，最终回答仍引用原文。
+字符切片与聊天 token 预算不是同一计量。当前不为每块调用 LLM 生成摘要，也没有章节摘要索引；后续若增加摘要，仅辅助定位，回答仍引用原文。
+
+当前Markdown/TXT/PDF共享services/document_chunking.py结构切片器，由IngestionService原有入口调用。正文在标题/结构边界内连续组织后按目标长度切分，超长正文优先自然边界，重叠仅用于同组正文。短章节可小于目标，不为凑长度跨标题拼接。TXT不猜测标题或Markdown语法；Markdown保护反引号/波浪号围栏，代码中的井号、空行、管道不会被当作标题或表格，ATX标题按实际级别维护路径。
+
+代码独立于正文，能放下时保留完整围栏块；超长时按完整行拆分并为每片保留围栏，无代码重叠；不可容纳的单行/表格行或公式返回DOCUMENT_LIMIT_EXCEEDED，不截断丢失原文。未闭合Markdown围栏返回DOCUMENT_STRUCTURE_INVALID。PDF只对解析器明确标识的代码块保留代码语义，不执行或用模型猜测正文。表格按完整行拆分并重复表头，不与相邻正文混合。
+
+共享切片器输出正文哈希、顺序、前后链接；字符到来源的区间映射用于合并和拆分后的真实行号/页码。参数必须为整数且满足0 <= overlap < target <= maximum，非法参数返回DOCUMENT_CHUNK_CONFIG_INVALID。正常流程仍受文件/正文/块数/导入总时限限制。
+
+本次切片流水线指纹升级至structured-v2，文本解析/清洗为text-v2/lines-v2，PDF清洗为pdf-blocks-v2。旧版本不原地改写；使用相同source_key重新导入将生成新版本，索引核验后切换活动版本。上传需新建导入请求/幂等键，不能用旧幂等键重放。旧引用继续指向旧版本。本次仅修改解析与切片，不增加目录降权、章节定位或检索预算调整。
 
 ## 5. 数据、去重与版本发布
 
 ### 5.1 存储模型
 
-MySQL 是文档身份、启用版本、片段正文与发布状态的事实来源；Chroma 保存可重建的向量索引及过滤元数据；本地文件保存原始资料和解析产物。后续 BM25 同样由已发布原文重建。所有表结构变更通过 Alembic。
+MySQL 是文档身份、启用版本、片段正文与发布状态的事实来源；Chroma 保存可重建的向量索引及过滤元数据；本地文件保存原始资料和解析产物。BM25同样由已发布原文重建并按revision更新。所有表结构变更通过 Alembic。
 
 | 模型 | 主要字段与约束 |
 | --- | --- |
@@ -164,7 +153,7 @@ MySQL 和 Chroma 没有跨库原子事务，采用“先构建、再切换可见
 - 进程中断遗留的过期 staging/indexing，在下次维护入口启动时按租约条件标 failed；旧任务不得继续发布。
 - 退役版本首版不自动物理删除。禁用文档更新 enabled 和 revision；后续检索与正文读取都要重新检查。
 
-检索用短事务读取 revision 与启用版本清单，并将知识库及版本条件送入 Chroma，不能仅在全库召回后过滤。首版建议最多 100 份活动文档；版本过滤如需分批，合并后重新全局排序。取得证据、回答开始前复核 revision，变化时最多重查一次，继续变化返回 `KNOWLEDGE_CHANGED`，不混合两个版本集合。
+检索用短事务读取 revision 与启用版本清单，并将知识库及版本条件送入 Chroma，不能仅在全库召回后过滤。当前最多100份活动文档，发布事务强制检查；版本过滤如需分批，合并后重新全局排序。取得证据、回答开始前复核 revision，变化时最多重查一次，继续变化返回 `KNOWLEDGE_CHANGED`，不混合两个版本集合。
 
 ## 6. 在线 Embedding 与 Chroma
 
@@ -172,17 +161,17 @@ Embedding 独立配置 provider、base_url、api_key、model 和维度。模型 
 
 适配器分别提供批量文档及单查询向量化，校验输入输出一一对应、向量非空、维度一致、数值有限且非全零。非法响应返回 `EMBEDDING_RESPONSE_INVALID`，不写入部分错误向量。
 
-建议批次上限 16，并受供应商请求总输入限制。导入对连接超时、429、5xx 最多重试一次，短退避并计入总上限；记录次数和可能重复费用。认证、参数、维度错误不重试。聊天查询首版不自动重试向量化。显式控制 SDK 默认重试，防止叠加。
+建议批次上限 16，并受供应商请求总输入限制。导入对连接超时、429、5xx 最多重试一次，短退避并计入总上限；记录次数和可能重复费用。认证、参数、维度错误不重试。聊天查询的临时向量化/检索故障由 Agent 运行时在当前 deadline 内有限指数退避，耗尽后返回结构化错误观测；显式控制 SDK 默认重试，防止叠加。
 
 Chroma 目录为 `.data/rag/chroma`。显式提供文档/查询向量，避免触发另一套默认 Embedding；collection 显式选择 cosine 距离，distance 越小越相近，不能直接当作置信度。即使维度相同，不同模型的向量也不能混用。
 
-collection 按知识库与 Embedding 指纹隔离。模型改变需要构建并验证新索引再切换，3A 不提供在线无停机迁移；指纹不一致或配置缺失时明确拒绝资料问答，不静默换模型或使用空向量。
+collection 按知识库与 Embedding 指纹隔离。模型改变需要构建并验证新索引再切换，当前不提供Embedding模型在线无停机迁移；指纹不一致或配置缺失时明确拒绝资料问答，不静默换模型或使用空向量。
 
-本地索引操作放入有界执行器，避免阻塞 SSE。3A、3B 采用单后端进程，维护者停止后端后执行导入或重建，再启动后端验收，避免本地命令与应用同时写入持久化目录。后续在线导入须在同一受控存储进程中串行执行写操作；多进程共享索引需另行设计，不能只增加 worker 数。MySQL 的可见版本切换与 revision 核验规则仍保留，用于失败恢复和后续演进。
+本地索引操作使用有界执行器，避免阻塞SSE。每个持久化目录只由一个存储进程持有：本地模式是平台进程，MCP模式是Knowledge Server。在线上传在该进程的受控导入域执行；离线CLI导入/重建前停止目录持有者，结束后再启动。不能用多个worker或平台/CLI同时共享目录写入。MySQL活动版本切换、租约和revision核验用于失败恢复。
 
 ## 7. 检索流水线与类型契约
 
-### 7.1 基础向量检索（3A）
+### 7.1 基础向量检索
 
 1. 获取服务端用户上下文并校验会话归属，读取知识库 revision 和启用版本清单。
 2. 当前原始问题向量化，带知识库和版本过滤召回，建议 `top_n=20`。
@@ -190,11 +179,11 @@ collection 按知识库与 Embedding 指纹隔离。模型改变需要构建并�
 4. 按 cosine distance 排序、过滤不满足门槛的片段，按 ID 和正文哈希去重。
 5. RagService 保留有界、已校验的候选 items，MemoryService 在完整包装预算下跳过过长块并尝试后续候选，最多选取 top_k=5；不能先截前五块再计算最终预算。启用增强后按下节处理种子和邻块；SSE 的 sources 来自最终实际送入模型的证据。
 
-3A 使用当前问题检索，不承诺解决所有省略指代。“那周末呢”等问题证据不足时请用户补充，不用旧回答或会话摘要冒充本轮证据。
+底层向量检索使用传入查询；共享入口会先保守解析会话焦点，可选改写再消解指代。上下文不足仍请用户补充，历史回答和摘要不是本轮证据。
 
-门槛为 max_cosine_distance，无通用 0.5 分界，启用 RAG 必须显式填写。当前本机功能联调值为 0.7，已跑通功能但未正式质量校准；公开质量结论需另用有答案/无答案集验证。相似度表示相关程度，不保证足以回答，生成仍只能使用证据支持的事实。
+门槛为 max_cosine_distance，无通用 0.5 分界，启用 RAG 必须显式填写。历史功能联调曾使用 0.7，未正式质量校准；公开质量结论需另用有答案/无答案集验证。相似度表示相关程度，不保证足以回答，生成仍只能使用证据支持的事实。
 
-### 7.2 完整增强链路（3C）
+### 7.2 完整增强链路
 
 **查询改写**：保留原始问题，使用最近 completed 轮次和摘要解析指代，输出受 Schema 约束的 rewritten_query、needs_clarification。每轮最多一次，建议 3 秒超时、256 token 输出上限；不新增用户未给出的实体或日期。失败使用原问题，必要时追问。改写用于召回，不覆盖用户消息或回答目标。
 
@@ -206,11 +195,11 @@ collection 按知识库与 Embedding 指纹隔离。模型改变需要构建并�
 
 **相邻片段**：每个种子最多扩展前后各 1 块，只允许同文档同版本及相容章节；最多 10 个唯一片段，继续受上下文预算约束。相邻块不继承种子相关性分数，引用指向实际支持答案的片段。
 
-**可选章节摘要**：标记 kind=section_summary 并映射原文，用于辅助召回；命中后仍回取原文，不能由摘要独立支持金额、日期或业务操作结论。
+章节摘要索引尚未实现；outline 仅作导航，不能作为正文证据。
 
 基础检索依赖失败报错。混合检索启用后，仅在另一条召回路径有合格证据时允许单路故障降级；两路失败返回依赖错误，两路成功却无证据返回资料不足。BM25-only 和融合后重排的证据门槛需分别用无答案集校准，不能直接复用 cosine distance 门槛，也不能把“存在排名第一的结果”当作足以回答。
 
-### 7.2.1 3C 实施约定（2026-12-15）
+### 检索实现约定
 
 - 四项能力分别配置开关，关闭时兼容 3A/3B。从服务端已校验归属的 completed 轮次读取最多 4 轮和已有摘要，限制改写上下文大小；仅有历史时调用一次现有回答模型的独立 JSON 改写方法，最多 256 token、3 秒。严格校验 `rewritten_query`、`needs_clarification`；新增编号、数字或英文实体须出现在用户问题或历史用户消息中。失败使用原问题；要求澄清时直接追问，不生成校园事实。
 - BM25 适配器固定 `cjk-bigram-v1`：中文单字与相邻双字、完整英数编号和小写英文词。Okapi BM25 使用 k1=1.5、b=0.75 和正 IDF。按知识库、Embedding profile、revision、活动版本缓存内存索引；SQL 只加载启用的 ready 活动版本，最多 5 万块/2000 万字符，超限明确降级。构建/评分在有界后台线程执行，3 秒上限；重启从 SQL 重建，无新增表。
@@ -218,11 +207,11 @@ collection 按知识库与 Embedding 指纹隔离。模型改变需要构建并�
 - 重排支持独立 HTTP `/rerank`（model/query/documents/top_n，results[index,relevance_score]）和独立 Python 本地 Cross-Encoder。HTTP 无重试、3 秒上限，校验完整唯一索引及有限分数；本地使用离线 `BAAI/bge-reranker-base` 和常驻子进程，启动加载最多 60 秒、评分 3 秒，超时杀进程并降级。FastAPI 环境不安装 torch；进程协议使用受限 JSON，不记录正文或完整问题。
 - 最多 5 个种子，前后各 1 块，最多 10 个唯一片段。邻块必须属于同一活动版本、同文档、同标题路径且索引相邻，校验正文哈希，不递归扩展。最终证据仍按完整包装后的 token 预算选择，种子未入选时其邻块不能独立入选。
 - SSE 保留原来源字段，增加可选 `needs_clarification`，`degraded_steps` 为固定枚举；metadata 保存实际来源及非空降级列表。问题、分数和详细计时仅内部流转；不新增端点或迁移。
-- 本轮完成行为测试、真实本地模型冒烟和链路回归；正式质量测评与门槛优化后置。章节摘要仍是可选后续项。
+- 历史行为/模型冒烟与当前复验分开见验证记录；正式质量测评、门槛校准和章节摘要索引尚未完成。
 
 ### 7.3 RetrievalResult
 
-> 实现状态（2026-12-15）：对外 RetrievalResult 保留 status、knowledge_base_revision、sources、degraded_steps；服务内部补充 original_query、retrieval_query、items、timings_ms。SSE 不传问题或内部候选分数。needs_clarification 仅在需要澄清时向客户端发送。
+> 现行契约：对外 RetrievalResult 保留 status、knowledge_base_revision、sources、degraded_steps；服务内部补充 original_query、retrieval_query、items、timings_ms。SSE 不传问题或内部候选分数。needs_clarification 仅在需要澄清时向客户端发送。
 
 | 字段 | 约定 |
 | --- | --- |
@@ -233,17 +222,17 @@ collection 按知识库与 Embedding 指纹隔离。模型改变需要构建并�
 | degraded_steps | rewrite_unavailable、bm25_unavailable、rerank_unavailable 等枚举 |
 | timings_ms | 各步骤耗时；审计只存 ID、数量、状态与错误类型 |
 
-固定流程最多一次改写、一次查询向量化、每路一次召回、一次重排；revision 变化最多整体重查一次。流程无模型自主循环、写操作或动态工具发现，第四阶段再引入 Agent 工具执行。
+固定流程最多一次改写、一次查询向量化、每路一次召回、一次重排；revision 变化最多整体重查一次。该底层流程没有自主循环；外层现由 KnowledgeReadingService 提供有界补读，见下节。
 
 ## 8. 上下文、回答与来源
 
 ### 8.1 统一预算
 
-现有 MemoryService 已按完整轮次裁剪。RAG 接入需拆出历史加载与最终上下文组装，避免先装满聊天历史再追加证据；普通聊天继续保持近期完整轮次优先于摘要的规则。
+MemoryService分开准备历史快照与组装最终输入，先预留问题和证据预算，再装历史。legacy按完整问答轮次裁剪，three_level按归档边界后的单条角色/顺序裁剪；两者都只使用completed运行，工作原文优先于可选摘要。
 
 总输入沿用 `min(CHAT_INPUT_TOKEN_BUDGET, LLM_CONTEXT_WINDOW - CHAT_OUTPUT_MAX_TOKENS - CHAT_TOKEN_RESERVE)`。系统规则、消息封装、标题、来源标签、历史、摘要、正文与当前问题全部计数；沿用可注入 TokenCounter 保守估算，不混用字符数与供应商计费 token。
 
-资料模式先保留系统规则和完整当前问题，再为证据分配最多 2400 个估算 token，按相关性装入完整片段；剩余预算放近期完整轮次，能完整放下时再加摘要。放不下的片段跳过并尝试更短候选，不截断来源标识或半张表格；一个有效片段也放不下时按资料不足处理。
+资料输入先保留系统规则和完整当前问题，再按相关性装入完整证据。基础RAG_CONTEXT_MAX_TOKENS默认2400；共享KnowledgeReading入口设置reading_scope后改用KNOWLEDGE_READ_CONTEXT_TOKENS默认4000，最终仍受统一输入上限约束。剩余预算按记忆策略放近期原文，能完整放下时再加legacy摘要。放不下的片段跳过并尝试更短候选，不截断来源标识或半张表格；一个有效片段也放不下时按资料不足处理。
 
 资料与历史均作为低信任数据，不得改变系统规则、泄露信息或授权工具调用。校园事实以本轮证据为依据，缺失或冲突需明确说明。
 
@@ -266,7 +255,7 @@ Message.metadata 保存 schema_version、answer_mode、answer_status、knowledge
 | document_id、version_id、version、chunk_id | 精确追溯文档版本与片段 |
 | title、heading_path | 可读的文档与章节 |
 | page_start/page_end 或 line_start/line_end | 原文位置，不适用时为空 |
-| content_hash、excerpt | 核验与实际使用的短摘录，建议最多 300 字符 |
+| content_hash、excerpt | 核验与实际使用的短摘录，最多 240 字符 |
 | source_url | 可选公开 URL，不暴露本机路径 |
 
 生成前以 run 状态条件保存证据元数据，使中断后的部分回答也能关联来源；最终正文、引用集合和 completed 在同一事务提交，之后才能发送 done。事务失败或结果不明沿用 `RESULT_PERSIST_FAILED` 与运行快照核对。最多保存 10 个来源，不保存整库或完整检索过程。
@@ -275,13 +264,13 @@ Message.metadata 保存 schema_version、answer_mode、answer_status、knowledge
 
 RAG 原文不放进 Redis 会话缓存、不重复注入下一轮；历史回答和摘要只帮助理解意图，新的校园事实问题仍重新检索。
 
-## 9. API、SSE 与前端契约（3A 已接入）
+## 9. API、SSE 与前端契约
 
-以下协议已在 3A 代码中接入，并同步 [聊天与记忆设计](chat-and-memory.md)、[API 设计](api-and-domain-model.md)、[前端设计](frontend-workbench.md) 与 PRD；运行和验收边界见实施记录。
+以下协议对应 [聊天与记忆设计](chat-and-memory.md)、[API 设计](api-and-domain-model.md)、[前端设计](frontend-workbench.md) 与 PRD；运行和验收边界见实施记录。
 
 ### 9.1 模式与幂等
 
-沿用 POST /api/v1/chat/stream，当前 answer_mode 可选 chat|knowledge|tools|auto，省略为 chat。本文描述 knowledge；tools 的查询/预览规则见 Agent 与业务设计。前端提供“普通对话 / 校园资料 / 校园服务 / 自动”。2026-12-16 已实现独立 [意图路由接口](intent-routing.md)，仅返回目标 Agent；聊天 auto 与 knowledge_agent 已接入，auto 资料来源放入 metadata v2 的 knowledge，显式 knowledge 仍用旧 v1，见 [专业 Agent 设计](specialist-agents-and-auto-chat.md)。
+沿用 POST /api/v1/chat/stream，当前 answer_mode 可选 chat|knowledge|tools|auto，省略字段的旧客户端按 chat 兼容。本文描述 knowledge；tools 的查询/预览规则见 Agent 与业务设计。工作台固定发送 auto，不再让用户选择模式。2026-12-16 已实现独立 [意图路由接口](intent-routing.md)，仅返回目标 Agent；聊天 auto 与 knowledge_agent 已接入，auto 资料来源放入 metadata v2 的 knowledge，显式 knowledge 仍用旧 v1，见 [专业 Agent 设计](agent-orchestration.md)。
 
 ```json
 {
@@ -302,7 +291,7 @@ RAG 原文不放进 Redis 会话缓存、不重复注入下一轮；历史回答
 
 matched 必须带至少一个来源，no_evidence 时 sources 为空。此时展示的是候选证据，不能标为已被模型引用；done 增加 answer_status 和 cited_source_ids，区分参考资料与实际引用。可信终态及完整来源以消息历史/快照 metadata 为准。
 
-不将固定 RAG 伪装成工具调用，也不提前依赖第四阶段 tool_start/tool_result。前后端在同一变更更新事件白名单与类型，保持 POST SSE、心跳、主动停止及断线恢复。
+本地固定检索使用 retrieval_result；MCP 的知识查询/补读同时有安全工具状态，事件不携带正文。前后端在同一变更更新事件白名单与类型，保持 POST SSE、心跳、主动停止及断线恢复。
 
 ### 9.3 来源读取与界面
 
@@ -310,11 +299,11 @@ matched 必须带至少一个来源，no_evidence 时 sources 为空。此时展
 
 返回正文、标题、章节、位置和版本，不返回服务器文件路径。默认无原始文件下载。source_url 只展示校验过的 http/https 链接，正文使用纯文本或安全 Markdown，禁用原始 HTML 和可执行协议。
 
-accepted 后显示正在检索，retrieval_result 后显示证据卡片，点击引用读取片段。未完成流里的来源标为待确认，可信 completed 后显示最终引用。模式切换只作用于新发送；停止、刷新和切换会话遵循现有恢复规则。
+accepted 后显示正在检索，retrieval_result 后显示证据卡片，点击来源卡片读取片段。未完成流里的来源标为待确认，可信 completed 后显示最终引用。工作台固定 auto；停止、刷新和切换会话遵循现有恢复规则。
 
 ## 10. 超时、错误与降级
 
-检索和摘要计入CHAT_TOTAL_TIMEOUT_SECONDS（默认120秒），租约为RUN_LEASE_SECONDS（默认150秒）；本机当前300/330秒。检索流水线建议上限 12 秒；查询向量化 5 秒，本地检索与回源 3 秒。3C 各步骤受同一个剩余总预算约束，不能简单累加各自上限。
+检索和摘要计入CHAT_TOTAL_TIMEOUT_SECONDS（默认120秒），租约为RUN_LEASE_SECONDS（默认150秒）。检索流水线建议上限 12 秒；查询向量化 5 秒，本地检索与回源 3 秒。3C 各步骤受同一个剩余总预算约束，不能简单累加各自上限。
 
 导入与聊天隔离，单文件任务建议上限 900 秒、租约 960 秒；超时停止后不能继续发布。取消时回收流和进程句柄，不可取消的本地任务有并发上限，并以状态条件阻止晚到写回。
 
@@ -335,27 +324,28 @@ accepted 后显示正在检索，retrieval_result 后显示证据卡片，点击
 | 引用无效 | RAG_CITATION_INVALID | 保留部分文本，failed，不发送 done |
 | 最终持久化失败/结果未知 | RESULT_PERSIST_FAILED | 快照核对，不重复生成 |
 
-HTTP 前参数错误 400、资源 404、冲突 409、依赖配置或不可用 503；SSE 开始后用 error。错误包含 code、message、request_id，流继续带运行及会话标识。retryable 仅表示用户可新发尝试，不授权自动重发；认证、配置和非法响应不标可重试。
+HTTP 前参数错误 400、资源 404、冲突 409、依赖配置或不可用 503；SSE 开始后用 error。错误包含 code、message、request_id，流继续带运行及会话标识。retryable 仅表示用户可新发尝试，不授权自动重发；客户端不自动重发；查询瞬态恢复只按统一错误白名单执行，认证/配置不重试。
 
-3A 不缓存检索结果或最终答案，Redis 只承担现有记忆。后续缓存键需包含库、revision、Embedding/策略指纹、查询及权限范围；发布通过 revision 失效，来源状态仍核验。
+当前不缓存检索结果或最终答案，Redis承担记忆缓存/租约等既有用途；BM25语料和意图目录各有独立有界缓存。后续缓存键需包含库、revision、Embedding/策略指纹、查询及权限范围；发布通过 revision 失效，来源状态仍核验。
 
 ## 11. 配置与观测
 
-3A、3B 与 3C 配置均已加入 Settings 与 `.env.example`。首个在线向量适配器使用 OpenAI 兼容 Embedding 协议。真实密钥只放本地 `.env`。
+当前配置见 Settings 与 `.env.example`。首个在线向量适配器使用 OpenAI 兼容 Embedding 协议。真实密钥只放本地 `.env`。
 
 | 配置 | 初始约定 |
 | --- | --- |
 | RAG_ENABLED | 默认 false，显式开启 |
 | RAG_KNOWLEDGE_BASE_ID | campus-public，服务端固定 |
 | RAG_IMPORT_ROOT / RAG_DATA_DIR | 指定本地导入目录 / .data/rag |
+| RAG_UPLOAD_MAX_BYTES | 工作台 multipart 上传上限，默认 20971520（20 MiB） |
 | CHROMA_PERSIST_DIR | .data/rag/chroma |
-| EMBEDDING_PROVIDER | 必填，所选供应商协议适配器 |
+| EMBEDDING_PROVIDER | 默认 openai_compatible，可替换适配器 |
 | EMBEDDING_BASE_URL / EMBEDDING_API_KEY / EMBEDDING_MODEL | 独立必填，不自动继承 LLM_* |
 | EMBEDDING_DIMENSIONS | 正整数，与实际响应和索引一致 |
 | EMBEDDING_BATCH_SIZE / EMBEDDING_TIMEOUT_SECONDS | 16 / 5，批量导入可另设较长单次上限 |
 | RAG_CHUNK_TARGET_CHARS / RAG_CHUNK_MAX_CHARS / RAG_CHUNK_OVERLAP_CHARS | 500 / 800 / 80 |
 | RAG_DENSE_TOP_N / RAG_TOP_K | 20 / 5 |
-| RAG_MAX_COSINE_DISTANCE | 无通用默认，启用需显式填写；本机功能值 0.7，正式质量校准后置 |
+| RAG_MAX_COSINE_DISTANCE | 无通用默认，启用需显式填写；无通用默认值，正式质量校准待执行 |
 | RAG_CONTEXT_MAX_TOKENS / RAG_TIMEOUT_SECONDS | 2400 / 12，受总预算约束 |
 | RAG_REWRITE_ENABLED / RAG_BM25_ENABLED / RAG_RERANK_ENABLED | 默认 false，对应功能验收后开启 |
 | RERANK_BASE_URL / RERANK_API_KEY / RERANK_MODEL | 仅 http 重排模式独立配置；local 使用下面的 Python 与模型路径 |
@@ -387,7 +377,7 @@ HTTP 前参数错误 400、资源 404、冲突 409、依赖配置或不可用 50
 | 权限 | 他人会话/run 返回 404；伪造选库/路径拒绝；禁用/未发布片段不可读 |
 | 回答 | 引用未知/缺失、部分证据、来源冲突、资料中的提示注入 |
 | 预算与记忆 | 当前问题只出现一次、证据预算、完整轮次裁剪、不将摘要/旧回答当新证据 |
-| SSE/前端 | 检索事件顺序、模式切换、来源卡片、错误、停止、刷新、done 丢失和会话切换 |
+| SSE/前端 | 检索事件顺序、自动入口、来源卡片、错误、停止、刷新、done 丢失和会话切换 |
 | 增强降级 | 改写失败、BM25 revision 过期、单路失败、重排超时、邻接不跨版本 |
 
 新增后端行为先写失败测试。单元测试使用替身，集成使用专用 MySQL、临时 Chroma 和必要测试 Redis，不修改业务数据。真实 Embedding、回答模型和 PDF 解析联调显式启用，单独记录环境、费用及结果。
@@ -402,38 +392,31 @@ HTTP 前参数错误 400、资源 404、冲突 409、依赖配置或不可用 50
 - 工程验收要求来源 ID/版本可解析率 100%、禁止跨用户读取、禁用资料不进入新检索。无答案样例逐条核对，编造具体规定视为验收失败。小样本达标不代表生产总体表现。
 - 3C 使用同一数据集比较 dense-only、改写、hybrid、rerank、邻接扩展，并报告延迟、调用次数、token/费用和错误案例。
 
-本机忽略目录中保留一套 3A 联调用最小评测集，未作为可随 Git 克隆交付的资产；新环境不能假定存在。正式质量测评时需先审阅/迁入受版本控制的评测目录并扩展，当前不执行：
+评测资产需版本化维护；demo/knowledge 只有虚构资料，不等同于正式标注集。
 
-- 评测集：`.data/rag/eval/questions.yaml`，当前 15 条（10 条有答案、5 条无答案或范围外）。字段包括 `id`、`question`、`type`（`answerable`/`unanswerable`）、`expected_sources`、`expected_sections`、`expected_version_ids`、`expected_chunk_ids`、`key_points` 和 `expected_behavior`；`expected_version_ids`、`expected_chunk_ids` 先留空，导入并发布资料后可回填。
-- 批量脚本：`.data/rag/eval/run_retrieval_eval.py` 读取评测集，对每个问题执行原始向量检索，输出 top 命中、距离、是否过门槛及命中的资料与标题，并汇总 Recall@5、Returnable@5、Top1、MRR@5、章节命中率，以及无答案问题的门槛内无命中率。它只衡量召回，不调用回答模型，也不衡量最终回答的忠实度和引用质量。
-- 判定口径：命中片段距离小于等于 `RAG_MAX_COSINE_DISTANCE` 记为 `PASS`，超过记为 `DROP`；无答案问题在 top-k 内出现 `PASS` 记为“疑似误召回”，提示门槛偏宽或资料中确有语义相近内容。
-- 该 demo 集用于联调和初步校准，不能替代正式验收；正式验收仍需 30 个有答案问题、10 个无答案/范围外问题和 5 组多轮指代样例，并保留人工核对记录。
 
-### 12.3 完成条件
+## 共享知识阅读
 
-3A：真实在线 Embedding 与本地 Chroma 跑通，校园 Markdown/纯文本支持有答案、无答案及来源回查；版本更新、历史恢复和依赖故障行为通过验证。
+平台侧 KnowledgeReadingService 统一本地/远端 RAG，显式 knowledge、KnowledgeAgent 和两版 ReAct 共用。底层 RagService 负责搜索和校验。先搜索定位，再读取周边、所属章节、目录或分页文档，支持 document_id 限定的二次搜索。可用模型通过严格 KnowledgeReadingDecision 提交一个补查动作，每轮最多三次补查，并限制时间、输入、返回证据和工具额度。模型不可用时使用确定性章节/文档阅读；可选补查失败保留已有证据并说明范围。
 
-3B：至少一份文本 PDF 和一份扫描 PDF 完成解析与页码核对；扫描环境若未就绪，明确保留待验收项，不宣称 PDF 全部完成。
+新增 knowledge_read 工具参数：anchor_chunk_id、mode（neighbors/section/document/outline）、offset、limit（1..10）、context_budget（最多24000）。锚点必须属于启用的 ready 活动版本；同文档/版本读取、哈希验证，正文按 chunk_index 排序，章节包含标题路径子树，周边为前后各两块，可以跨章节。目录仅作导航，每页最多10节，结果Schema上限200节；目录页不算正文证据。返回 total、next_offset、has_more、truncated；预算不够不能跳过未返回内容推进游标。knowledge_search 增加可选 document_id，直接按公开活动版本查询，不受20项目录截断影响。
 
-阶段验收执行后端测试、前端测试和构建，并补充专用数据库、本地索引及真实模型联调，在实施记录保存实际命令、版本、结果、费用边界和限制。3A 自动化验证已执行，见实施记录；已有回归数字不能替代真实模型和质量验收。
+knowledge_read 走静态白名单、可信票据、Schema、审计和父预算，仅 knowledge_agent/retrieve_evidence 可调用。general_agent 不增加工具权限。活动资料目录属于管理鉴权元数据接口，不给 Agent 通过管理接口读正文。
 
-## 13. 原始实施顺序与代码位置
+回答按原文顺序装配并优先保留初次命中，最多10块，items与sources合计9000 UTF-8字节，为ReAct的12KiB观察信封保留余量，仍受模型总预算限制；不能一次塞全文。未读完或裁剪时明确说明局部范围，禁止宣称全文覆盖。引用指向实际原文块；首次无证据不能通过任意文档阅读伪造命中。当前自动补查围绕首个命中文档，同版本二次检索；其余初次命中文档仍可保留作证据，不宣称批量通读所有文档。
 
-以下是阶段 3 的历史实施顺序，主线功能已完成；不是下一会话待办。三级记忆及情景原文回查已后续实现，见 [开发交接](../HANDOFF.md)。正式质量测评和章节摘要仍按后续范围处理。
+当前仓储为章节路径匹配读取最多10000条块索引；超过上限返回结构化错误，不无限加载。大规模文档的索引分页优化和跨多文档全量总结尚未实现。连续全文覆盖只在从offset=0连续读至total、未截断且最终证据仍被保留时成立；活动版本变化或停用必须重新检索，不能静默使用旧正文。
 
-1. 完成第二阶段真实依赖验收，准备公共资料、Embedding 服务信息和问答标注。
-2. 同步 PRD 及聊天/API/前端契约，定义类型、迁移、替身接口。
-3. 实现文本导入、版本发布、在线 Embedding、本地索引与独立检索，校准门槛。
-4. 接入统一预算、资料回答、引用校验和 metadata，再接前端模式与来源卡片，完成 3A。
-5. 接入 MinerU PDF 与位置映射，完成 3B 和基础 RAG 验收。
-6. 依次增加改写、BM25/RRF、重排和邻接扩展，逐步完成行为验证；按用户决定，功能跑通后统一做正式质量测评与优化，章节摘要按实际缺陷决定。
+## 在线上传与版本重建
 
-现有实现的定向改动包括：ChatRequest 和 streamChat 增加模式；仓储增加指纹方案版本并兼容旧键；MemoryService 拆出最终预算组装；ChatService 接入固定 RAG 流程、元数据与检索事件；TypeScript 历史/快照接收 metadata。预约、账单和自由 Agent 循环不在本次设计改动范围。
+平台使用 POST /api/v1/knowledge/documents/upload（multipart：file/source_key/title/source_url），GET /documents 看状态，GET /imports/{idempotency_key} 查导入。source_key 为1–191字符，正则 `^[A-Za-z0-9][A-Za-z0-9/_.-]*$`；标题1–200字符；来源网址最多2000字符，只允许无账号密码的 HTTP(S) 地址，保存链接不代表抓取或验证站点为公网。中文文件名由前端生成稳定 document-<hash> 标识。
 
-本文已核对现有聊天路由、服务、预算、Message.metadata 和前端 SSE 白名单。3A 固定 chromadb==1.5.9；3B 固定 mineru[pipeline]==3.4.5，并按该版本 wheel 内 CLI 和内容输出结构核验：
+MCP 上传必须带 UUID Idempotency-Key；本地模式为兼容允许省略，工作台始终发送。相同 key/相同载荷恢复原记录，不同载荷冲突；网络失败不重复 POST，先查状态。收据载荷指纹与 IngestionService 的内容/流水线指纹不同：用新版切片重建相同文件，必须在原请求终止后新建上传请求，保留同一 source_key。
 
-- [Chroma collection 配置与距离](https://docs.trychroma.com/docs/collections/configure)
-- [Chroma 官方仓库](https://github.com/chroma-core/chroma)
-- [MinerU 官方仓库](https://github.com/opendatalab/MinerU)
+共享切片版本 structured-v2；文本解析/清洗 text-v2/lines-v2，PDF 清洗 pdf-blocks-v2。指纹包含元数据、切片参数及 Embedding profile。旧流水线发布过的相同文件会创建新版本；发布前旧活动版本可查，失败不替换，历史引用仍指向旧版。成功后相同原件/元数据/流水线导入为 unchanged。重启不会自动重切文档。
 
-本节保留原始阶段顺序；实际依赖、迁移验证、测试结果和限制见 [实施记录](../implementation-rag.md) 及 [在线验收](../implementation-online.md)，不能将设计目标视为已取得的测评结果。
+切片参数是 Unicode 字符数量；模型预算采用 UTF-8 保守估算，不能混用。PDF 同章短正文/列表可跨相邻物理页，标题、代码、表格、公式、页间断开形成边界。Markdown ATX 标题维护真实层级；反引号/波浪号围栏保留缩进、空行及行尾空白，长代码按完整行拆分并补平衡围栏，无重叠；表格按行拆分并重复表头，公式不可拆。TXT 不解释 Markdown。空白代码行计入来源位置，表格扫描不能吞掉后续含管道的标题/围栏。
+
+非法参数为 DOCUMENT_CHUNK_CONFIG_INVALID；未闭合围栏为 DOCUMENT_STRUCTURE_INVALID；不可容纳的代码/表格单行、公式或超过5000块为 DOCUMENT_LIMIT_EXCEEDED。结构错误不截断、不发布。PDF 明确标为 code 的块保留独立类型；旧归档丢失的结构不能猜回，须重解析原件。
+
+受控配置路径以仓库根解析，支持从 backend 启动独立 Server。当前是公共知识库，上传认证不等同于私人文件 ACL；多租户资料需另行设计权限模型。

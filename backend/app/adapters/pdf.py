@@ -75,13 +75,16 @@ def _quality():
     return AppError('PDF_PARSE_QUALITY_FAILED', 'PDF 正文、扫描页、表格或公式不可读，请检查解析结果。', 400)
 
 
-def _clean(value):
+def _clean(value, *, code=False):
     if not isinstance(value, str):
         raise _invalid()
     if value and (value.count(chr(0xfffd)) + value.count(chr(0))) / len(value) > 0.02:
         raise _quality()
-    return '\n'.join(''.join(c for c in line if c == '\t' or ord(c) >= 32).rstrip()
-        for line in value.replace('\r\n', '\n').replace('\r', '\n').split('\n')).strip()
+    lines = [''.join(c for c in line if c == '\t' or ord(c) >= 32)
+        for line in value.replace('\r\n', '\n').replace('\r', '\n').split('\n')]
+    if code:
+        return '\n'.join(lines) if any(line.strip() for line in lines) else ''
+    return '\n'.join(line.rstrip() for line in lines).strip()
 
 
 class _Table(HTMLParser):
@@ -171,7 +174,11 @@ def parse_content_list(items, page_count):
     def append(text, block_type, page):
         nonlocal chars
         if not text:
-            raise _quality()
+            # MinerU may emit an empty placeholder text block for a page or
+            # layout region. It is harmless when other readable blocks exist;
+            # the document-level checks below still reject pages containing
+            # only images or no usable body at all.
+            return
         if block_type != 'heading':
             body_pages.add(page)
         chars += len(text)
@@ -207,8 +214,10 @@ def parse_content_list(items, page_count):
             if not isinstance(values, list) or not values:
                 raise _quality()
             text, block_type = '\n'.join('- ' + _clean(v) for v in values), 'list'
-        elif kind in ('text', 'equation', 'code', 'aside_text', 'page_footnote'):
-            text = _clean(item.get('code_body') if kind == 'code' else item.get('text'))
+        elif kind == 'code':
+            text, block_type = _clean(item.get('code_body'), code=True), 'code'
+        elif kind in ('text', 'equation', 'aside_text', 'page_footnote'):
+            text = _clean(item.get('text'))
             level = item.get('text_level', 0)
             if type(level) is not int or not 0 <= level <= 6:
                 raise _invalid()

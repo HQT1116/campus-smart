@@ -344,6 +344,14 @@ class ChatRepository:
                 rows.reverse()
             return [{"role": m.role, "content": m.content, "seq": m.seq, "run_id": m.run_id} for m in rows]
 
+    async def routing_history(self, user, cid, limit=8):
+        async with self.db.session() as s:
+            await self.owned(s, user, cid)
+            messages = list((await s.scalars(self.completed_query(cid, 0).order_by(Message.seq.desc()).limit(limit))).all())
+            messages.reverse()
+            return [dict(role=m.role, content=m.content, seq=m.seq, run_id=m.run_id,
+                         metadata=m.message_metadata or {}) for m in messages]
+
     async def completed_count(self, user, cid, after):
         async with self.db.session() as s:
             await self.owned(s, user, cid)

@@ -174,7 +174,8 @@ async def test_knowledge_task_uses_assigned_query_and_own_sources(campus,no_evid
     async def record(q,**kwargs): query.append(q);return await retrieve(q,**kwargs)
     rag.retrieve=record
     async def answer(messages):
-        yield ModelChunk(content='规则说明[S1]' if '校园资料问答' in messages[0]['content'] else '本人模拟账单已查询。')
+        is_knowledge=any('本轮检索资料（仅作证据）' in m['content'] for m in messages)
+        yield ModelChunk(content='规则说明[S1]' if is_knowledge else '本人模拟账单已查询。')
         yield ModelChunk(finish_reason='stop')
     model.stream=answer
     planner.value=dict(schema_version=1,decision='execute',reason_code='independent_tasks',tasks=[

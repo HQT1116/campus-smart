@@ -1,29 +1,222 @@
-# Planner 闭环、结构化通信与子 Agent ReAct 设计
+# 多 Agent 编排：M1 与 Planner/ReAct 闭环
 
-2026-12-21 MCP/学术增量已实现、默认关闭：四领域MCP经ToolGateway接入，父动作/改写预算一次预占。academic_agent/research_papers、paper证据、独立v5状态支持g1–g5，仍每批4/总8任务/并发2/最多3批；SQL按已存Agent/purpose核对能力，恢复只结算、不重放。 见 [实施记录](../implementation-mcp.md)、[MCP设计](mcp-tools.md) 和 [学术设计](academic-agent.md)。下文原阶段范围保持历史含义。
+当前支持两条多目标路径，开关默认关闭。`MULTI_AGENT_ENABLED=true` 启用普通多意图编排；`PLANNER_LOOP_ENABLED=true` 选择 M2a，否则使用 M1。三路分类全不可用的 `source=fallback` 直接进入多 Agent 路径，仍受权限和预算限制。一个请求只有一个父 ChatRun 和最终助手消息。
 
-2026-12-21检索入口已统一：Planner的RecallController使用retrieve，专业ReAct使用memory_retrieve，服务端映射retrieve_memory，支持语义/关键词/时间/混合/顺序浏览，模型生成参数并主动分页。MemoryRetrievalResult独立私人传递，不进入可信证据/绑定/DomainOutput；SSE仅retrieve安全活动，公开步骤显示tool/retrieve_memory。每次原子扣一次父动作及专业步骤，每消费者4次/父run8次，最后一步仍只能finish；模型Schema按剩余能力展示，新入口耗尽不会重新展示旧搜索。全量汇总核对同retrieval_id的连续完整页面，候选耗尽不等于全库覆盖。旧search/query_history动作仅兼容解析，完整契约见 [统一检索设计](unified-memory-retrieval.md)。
+| 路径 | 规划方式 | 任务和依赖 | 汇总 |
+| --- | --- | --- | --- |
+| M1 | 一次严格 Planner 决策 | 最多 4 个独立任务，默认并发 2；条件/依赖请求提示拆分 | 服务端按计划顺序确定性汇总 |
+| M2a | 首次规划→批次执行→复评，可有界重规划 | 最多 3 批、8 任务、每批 4、默认并发 2，仅跨批可信绑定 | Planner 结构化合并，失败时固定渲染已提交结果 |
 
-后续增量 [三级记忆](three-level-memory.md) 已实现，2026-12-20已加入情景来源原文回查：Planner使用自己的RecallController，专业Agent通过memory_search/memory_read_source主动取得独立私人observations。它们不进入可信输出/证据/跨批绑定；内部动作在公开步骤映射为tool/search_memory或tool/read_memory_source，无私人正文。本文“不引入跨会话记忆”仅描述最初M2a交付边界；后续契约以三级记忆设计为准。验收场景表是目标，实际已测/未测以 [实施记录](../implementation-planner-react.md)、[记忆实施记录](../implementation-three-level-memory.md) 和 [交接](../HANDOFF.md) 为准。
+M2b 同批任意 DAG、同域多笔预览和动态能力发现尚未实现。启用学术后新增第五目标，M1 仍最多 4 任务，五目标请求提示拆分；M2a 可跨批覆盖五目标。metadata v3/v4 为原四域协议，v5 扩展由 [学术设计](academic-agent.md) 定义，不能直接放宽旧版本。
 
-更新日期：2026-12-17。状态：**M2a代码已实现，默认关闭，离线自动化见实施记录**。用户在文档完成后授权编码；保留全部既有未提交改动。代码阶段未修改运行环境；后续按用户授权完成本机开发库备份与0006迁移，迁移当时未改配置/重启/调用模型；用户后续已开启M2a并反馈简单试用可用，本轮文档核查未改运行环境。见 [实施记录](../implementation-planner-react.md)、[实施计划](../superpowers/plans/2026-12-17-planner-react-orchestration.md)，M1作为开关关闭时的兼容策略保留。
+## M1 独立并行协议
 
-## 1. 已确认方向与阶段边界
+### M1-3 Planner 输入、输出与校验
 
-用户明确希望：PlannerAgent 负责规划和分配任务，子 Agent 返回后再由 Planner 评估、合并；未解决时允许继续规划，直到已解决、需要用户参与或无法继续。子 Agent 采用 ReAct 结构，通信返回结构化字段，不返回完整思维链。已确认的“部分失败保留成功结果”“停止取消未完成任务”和业务独立确认规则继续生效。
+#### M1-3.1 输入与信任边界
 
-本方案称为 **M2a**，实现应用内有界的规划/执行/评估循环和结构化任务结果。每一批独立任务并行执行，下一批可引用前批已提交结果；通过多批推进依赖，不一次生成任意 DAG。**M2b** 再处理同批复杂 DAG、同域多笔业务预览和操作级草稿隔离。M2a 不引入 LangGraph、MCP、动态 Agent/Skill、跨会话记忆或独立工作进程。
+PlannerRequest 包含原始 message（沿用 8000 字符入参上限）、路由的 intents/target_agents、有限会话摘要与完整近期轮次、服务端 Asia/Shanghai 当前时间、当前已启用的固定能力描述和首版约束。记忆来自第 6 节的同一个 PreparedMemory；不复制完整私人工具结果、凭据或任意历史。输入总预算默认 6000 个保守估算 token，超限返回 PLANNER_CONTEXT_LIMIT，不静默裁掉当前问题。
 
-| 项目 | 当前 M1 代码 | M2a 代码 |
+历史、用户文本和检索内容均为数据，不能覆盖系统规划规则。适配器复用现有 LLM 配置但保持独立协议，便于替换供应商；只请求一次有界 JSON，无 function tools，不要求或保存思维链。实际模型是否支持服务端结构化输出不能替代本地校验。
+
+#### M1-3.2 原始输出协议（schema_version=1）
+
+固定字段：schema_version、decision、reason_code、tasks；额外字段拒绝。decision 为 execute / needs_clarification / needs_split。reason_code 与 decision 配对：execute 仅 independent_tasks；needs_clarification 仅 ambiguous_scope；needs_split 为 dependency_required / conditional_request / same_domain_conflict / unsupported_scope。面向用户的提示由服务端按代码生成，不直接展示模型理由。
+
+execute 的 tasks 有 2–4 项，每项字段如下。非 execute 的 tasks 必须为空。
+
+| 字段 | 类型/边界 | 含义 |
 | --- | --- | --- |
-| Planner | 至多一次独立任务规划 | 首次规划、每批后评估/追加规划、最后合并 |
-| 汇总 | ResultRenderer 固定拼接各任务结果 | Planner 基于已验证结果生成结构化最终回答；固定 renderer 保留为降级 |
-| 完成判断 | 折叠任务技术终态 | 执行状态、业务结果、用户目标分别判断 |
-| 子 Agent | 场馆/账单有界工具循环；资料固定 RAG；通用一次回答 | 共用有界 ReAct 协议，按能力可直接 finish 或使用工具/检索 |
-| 数据传递 | 文本、来源、preview_ids | 类型化输出、证据引用、未解决事项、依赖绑定 |
-| 版本 | metadata v3，task_id=t1…t4，0005 | 新 metadata v4；任务 ID t1…t8；新增0006审计步骤迁移 |
+| intent | 已启用的 IntentId 之一 | 必须与 agent_id 静态映射一致 |
+| agent_id | 已启用的 AgentId 之一 | 必须在本次路由目标集合内 |
+| request_excerpt | 1–1000 字符 | 当前原文中的连续原样片段，含该任务必要条件；服务端检查 substring |
+| objective | 1–1000 字符 | 只描述该任务，保留限定条件与否定，不替用户补业务参数 |
+| depends_on | 空数组 | M1 必须为空，非空是无效协议；依赖请求应整体返回 needs_split |
 
-“最多3批执行、8任务、并发2”等是本方案的工程默认值，不声称用户逐项指定。代码阶段若调整，先同步预算、类型和验收。新策略默认关闭；代码及本机开发库head均为0006，用户当前配置已开启M2a（300/330秒）；正式验收范围见交接。
+完整字段由对应Pydantic Schema定义；服务端按下述不变量验证。
+
+示例原文为“查一下体育馆今晚是否有空位，并列出我的未缴账单”。是否需要追问由专业 Agent 和业务 Schema 判定，Planner 不把“今晚”编成固定时段。
+
+#### M1-3.3 服务端完整校验
+
+1. JSON 字节上限 16 KiB；拒绝重复键、非有限数、非完整 JSON、截断、Markdown 包裹、额外字段、类型强转、超长字符串和未知枚举。严格 Pydantic 模型校验成功才进入领域校验。
+2. execute 必须覆盖本次路由的全部目标，集合相等、每个目标恰好一次；不允许丢掉账单任务、加入新目标或重复同一业务 Agent。intent/agent 必须匹配；顺序按计划数组固定。
+3. 不接受模型提供 task_id、用户/资源归属、工具名/Schema、执行代码、URL、deadline、预算或确认指令字段。服务端生成 t1…t4，仅在父 run 内唯一，持久化主键语义为 (run_id, task_id)。
+4. request_excerpt 必须是原问题的原样片段；objective 仅为任务说明。子 Agent 同时收到原问题与该片段，系统规则要求原文约束优先；业务工具仍独立校验槽位与权限。子串校验只能验证来源，不能证明语义拆分正确，需靠功能样例验收，不宣称杜绝模型误分。
+5. “如果没有欠费再预约”“按查询到的费用生成账单”等条件/依赖必须整体拒绝并提示拆分；M1 不删除依赖边后并行执行。不确定任务是否独立则返回 needs_clarification。原文含显式条件而输出 execute 的负面样例必须验收；模型遗漏仍属已知语义风险。
+6. 对需要两笔不同预约或两笔不同账单的跨域请求返回 same_domain_conflict。当前草稿按 (conversation_id, kind) 合并，多个同类写预览可能互相取消；M1 不改变这个业务模型。查询和一个同类预览可在单任务原有工具循环内顺序完成，不承诺批量预览。
+
+有效的 needs_clarification/needs_split 是正常结束，零子 Agent、零业务工具、零回答模型；Planner 本身已调用一次。解析/Schema/覆盖关系失败是 PLANNER_INVALID_PLAN，父 run failed，不伪装成用户歧义，不重试或回退通用 Agent。供应商故障分别为 PLANNER_TIMEOUT / PLANNER_UNAVAILABLE，保留安全错误。若配置最大任务数小于本次目标数，在调用 Planner 前按 unsupported_scope 提示拆分。
+
+固定提示建议如下，保存在服务端而非由 Planner 自由生成：ambiguous_scope 为“请分别说明每个事项要查询的内容或要预览的操作，我再为你处理。”；dependency_required / conditional_request 为“这些事项需要前一步的结果或条件判断。当前请先发送前一步问题，再根据结果发送后续事项。”；same_domain_conflict 为“同类的多笔预约或账单预览需要分别处理，请每次发送一笔，并核对对应预览。”；unsupported_scope 为“这次需要处理的事项超出当前范围，请拆分后分别发送。”。提示不声称任何事项已执行。
+
+### M1-4 子任务协议、状态和结果语义
+
+TaskSpec 在通过校验后冻结，包含 task_id、ordinal（从 1 开始）、intent、agent_id、request_excerpt、objective。能力、标题和工具策略由服务端静态映射，M1 不让模型声明 read/write 等权限。
+
+AgentContext 继续单独传递；内部 TaskExecutionContext 只有 task（TaskSpec）、prepared（PreparedMemory）、tool_quota（ToolQuota 协议）三个字段，用冻结数据结构持有共享 ToolBudget 引用，不属于 JSON/Pydantic 对外协议。AgentContext 的原 message 不被覆盖成模型改写。复用的 Agent 在组装提示时加入任务范围。非多任务调用不传 task 上下文，行为维持现状。
+
+TaskSnapshot 的固定字段：task_id、ordinal、intent、agent_id、status、answer_status、content、knowledge、preview_ids、error、elapsed_ms、usage。status 为 queued / running / completed / failed / interrupted；answer_status 使用现有四种 AgentResult 状态或 null；knowledge 为已有 KnowledgeMetadata 或 null；error 为 {code, message} 或 null，code 最长 64 字符、message 最长 200 字符且只用安全模板。usage 为供应商已报告的三个整数或 null。ordinal、agent、intent 与计划不可变。queued/running 时 elapsed_ms=null，终态为非负整数；未完成任务 content 为空，answer_status=null，completed 没有 error，failed/interrupted 必须有 error。每个任务 preview_ids 最多 4 个。
+
+- queued → running → completed/failed/interrupted；queued 也能因停机/父取消转 interrupted，或因父执行预算不足转 failed/TASK_NOT_STARTED。终态不能重新变 running，不能重复产生 completed。
+- completed 仅在事件完整、目标一致、正文非空、来源/预览校验成功且任务快照落库后成立。缺槽位、无资料分别是有效 needs_clarification / insufficient_evidence，属于 completed，不能显示“工具故障”。
+- failed 不对外提供未验证的半截答复；content 为空，answer_status=null。已检索来源可保留但 cited_source_ids 必须清空。成功生成后又失败的预览见第 8 节，不伪装成任务成功。
+- interrupted 不自动续跑；已经 completed 的兄弟任务保持原终态。
+
+父 ChatRun 保留原有 pending/running/completed/failed/interrupted，不扩展数据库状态枚举。另用 aggregate_status 和 answer_status 表达结果：
+
+| 条件 | 父 run | aggregate_status | 顶层 answer_status |
+| --- | --- | --- | --- |
+| 所有任务 completed | completed | success | 有预览则 pending_confirmation；否则有追问则 needs_clarification；否则有资料不足则 insufficient_evidence；否则 answered |
+| 至少一个 completed，至少一个 failed | completed | partial_success | partial_answer；预览与追问按 task 展示 |
+| 全部任务 failed，无 completed | failed | failed | failed |
+| Planner 正常要求拆分/澄清，未执行 | completed | skipped | needs_split / needs_clarification |
+| 用户停止、断开或父级中断 | interrupted | interrupted | interrupted；保留已完成任务 |
+
+不能仅凭顶层 answer_status 判断是否存在待确认预览；客户端始终读任务列表和 preview_ids。系统级失败可导致父 failed，即使有已完成任务，aggregate_status=failed，但快照仍保留那些结果。
+
+### M1-5 并发、预算、取消与故障隔离
+
+#### M1-5.1 默认配置
+
+以下配置已加入 Settings、.env.example 与可选 Compose，默认关闭。开关和上限在服务端固定/校验，不接受 Planner 和客户端覆盖。
+
+| 配置 | 默认值 | 校验与用途 |
+| --- | --- | --- |
+| MULTI_AGENT_ENABLED | false | 仅影响 auto 的 multi_agent 分支 |
+| MULTI_AGENT_MAX_TASKS | 4 | 整数 2–4；低于路由目标数则提示拆分，不丢任务 |
+| MULTI_AGENT_MAX_CONCURRENCY | 2 | 整数 1–4，且不大于最大任务数 |
+| PLANNER_TIMEOUT_SECONDS | 8 | 大于 0，至多 15 秒，且小于父总超时 |
+| PLANNER_INPUT_MAX_TOKENS | 6000 | 至少 256，沿用保守预算算法 |
+| PLANNER_OUTPUT_MAX_TOKENS | 2048 | 256–4096，JSON 仍受 16 KiB 上限 |
+| MULTI_AGENT_TASK_TIMEOUT_SECONDS | 35 | 大于 0，至多 60 秒；从拿到并发槽开始计时 |
+| MULTI_AGENT_MAX_TOOL_CALLS | 8 | 整数 1–16，整轮共享，不替代单 Agent 限制 |
+| MULTI_AGENT_FINALIZE_RESERVE_SECONDS | 5 | 至少 2 秒，预留汇总/持久化，不能延长父 deadline |
+
+沿用分类 5 秒、工具 Agent 3 次决策/4 次工具/30 秒、单工具 5 秒、RAG 12 秒、父聊天 120 秒、lease 150 秒；不因四任务扩大每个 Agent 的工具上限。启用多任务时配置同时满足：lease ≥ 父超时 + 10；父超时至少覆盖 intent_timeout + memory_summary_timeout + planner_timeout + ceil(max_tasks/concurrency) × task_timeout + finalize_reserve，读取实际 Settings 值，不能硬编码 5 秒。默认为 5+5+8+70+5=93 秒，小于 120 秒。配置覆盖不满足时启动报配置错误。此式为预算约束，依赖拥塞不能据此保证实际延迟。
+
+#### M1-5.2 调度规则
+
+一个协调者管理 bounded queue（最多 32 个内部事件）和任务结果映射，worker 只上报类型化事件。按 ordinal 入队；任务终止即释放并发槽，不能等待排在前面的任务先显示。默认最多两个 Agent 流同时执行，Planner 在子任务前结束。所有模型请求也受这两个活动任务的范围限制，不允许任务内部额外无界并行。
+
+child_deadline=min(父 deadline - finalize reserve, 任务开始时间 + task_timeout)；业务 Agent 再取自身 30 秒上限，单工具再取 5 秒上限。排队时间仍消耗父预算。到达执行截止点，未完成/未启动任务标记 failed，error.code=TASK_TIMEOUT / TASK_NOT_STARTED，并尽量用预留时间提交部分结果。
+
+共享 ToolBudget 用异步互斥保护检查并消耗额度；必须在工具审计 start 和实际执行前获得一个额度，失败/被拦截调用也不返还。单 Agent 原有 max_steps/max_tool_calls 继续生效。额度耗尽的任务返回 MULTI_AGENT_TOOL_LIMIT，不取消兄弟；读故障恢复服从父尝试账本，写操作不自动重放；各领域白名单继续生效。
+
+#### M1-5.3 局部失败与父级失败
+
+- 子模型超时/协议失败、资料依赖失败、工具业务校验失败、单任务预算耗尽：记录该任务 failed，发 task_error，其他独立任务继续。不能使用首次异常就取消所有 worker 的默认行为。
+- 数据库不可写、父 run/会话归属失效、lease 失效、审计不能可靠落库、协调者内部不变量损坏：父级失败，停止所有未结束任务；不得把不可审计的工具当成功。资源权限错误由服务端阻断，不尝试换用户/Agent；父身份失效整轮终止，某个具体资源拒绝属于该任务失败。
+- 用户点击现有“停止生成”造成请求中止，或 SSE 连接断开：沿用现有取消语义，整轮 interrupted，主动取消 worker 并等待清理；浏览器刷新从 GET 快照读取，不续跑。
+- 父硬超时与预留时间内数据库失败：尽力保存已完成结果后父 failed，分别 CHAT_TIMEOUT / RESULT_PERSIST_FAILED；不能发 completed/done 承诺未落库内容。租约恢复只中断未终止任务，不重放 LLM/工具。
+
+取消必须关闭模型异步流、回收业务 Agent 的 producer/queue 任务，并完成可用的审计终态写入。每次工具/预览事务仍检查父 run 的 _live；取消不能回滚已提交预览或声称后台 I/O 从未发生。租约恢复对遗留 running 审计按既有规则标 interrupted。
+
+### M1-6 会话记忆与任务输入隔离
+
+父协调者在并发执行前准备一次不可变工作快照，避免重复摘要、context_version变化和共享状态竞争：
+
+1. MultiAgentOrchestrator 在 Planner 前调用 memory.prepare(user, cid, run_id)，完成归属检查和上下文准备，返回不可变PreparedMemory。legacy策略必要时摘要，默认最多5秒、512估算tokens；three_level按工作游标取原文，归档/画像使用独立状态机。
+2. PreparedMemory字段为context_version、summary_text、rows、memory_policy、working_archived_through_seq、user_memory_revision、prepared_at。rows是(role,content,seq,run_id)元组序列，只含已完成父运行消息；无当前子任务/原始工具结果，仅供当前run使用，用户/会话范围由外层上下文绑定。
+3. Planner 和所选专业 Agent 从同一个快照渲染上下文；memory.build/build_knowledge接受prepared和task，retrieval_history接受prepared，不再各自重复_load、摘要或刷新缓存。RAG 改写也用该快照，历史只用于理解，不成为新证据。
+4. 各 Agent 系统规则、当前任务、证据和工具 Schema 分别组装，兄弟输出不相互注入。不得用可变 list 拼接污染快照。
+5. 父最终提交完成后刷新 Redis 一次；context_version 按既有父轮次机制更新一次。分类发生在 prepare 前，RoutingSummary.context_version 保留分类时版本，另保存 memory_context_version，不为版本差异再次分类。
+
+资料检索使用当前任务 request_excerpt 作为 task_query，结合快照中的有限历史改写；原问题与 objective 仅作为受约束的任务背景，不把整段多域问题直接当检索 query。业务Agent在AgentService._run替换首条system消息后重新注入服务端task_scope，确保任务范围规则仍生效。原问题中的否定/时间/条件优先于 Planner 改写，工具槽位必须来自原文/已授权 SQL 草稿，不能来自推测。
+
+这些接口兼容显式chat/knowledge/tools和auto单目标。partial_success 的父正文可进入后续 completed 历史，但包含固定失败标题且不含失败任务的半截事实；摘要规则必须保留“失败/未执行/待确认”的限定，不把预览总结为已预约/已出账。失败/中断父轮次沿用现有不进入 completed 上下文规则。
+
+### M1-7 汇总、引用、正文与使用量
+
+M1 不增加自由生成的 Summarizer Agent。ResultRenderer 按计划 ordinal 依次生成领域标题、任务正文、待确认/追问标记或安全失败提示。这样不会把一次查询变成预约成功，也不需要额外模型调用。跨来源推理和更流畅的融合回答留待单独验收。
+
+子任务文本先在服务端有界缓冲，原有 TextDelta 不发父 message_delta，也不逐字符持久化。完整 AgentResult 验证成功后，保存 content 和任务状态，再发 task_result。最终父 message_delta 只承载确定性汇总正文，分块发送前先保存正文检查点，最终正文与 metadata/父终态同事务保存。工具和检索状态可以实时显示，不能将交错的两个 Agent 文本拼成一段。
+
+每任务正文上限 16 KiB UTF-8，完整序列化 TaskSnapshot 上限 28 KiB，超限 TASK_RESULT_LIMIT；总最终正文上限 80 KiB，metadata JSON 上限 128 KiB（含来源和快照）。这些是现行协议硬限制，内存、SQL 和前端校验一致；不得裁掉引用/预览后宣称成功。候选任务过大则保存小型失败快照（无半截正文/knowledge，保留已验证预览），兄弟继续。四任务最多 112 KiB，剩余空间供固定有界头部；仍须持久化前预检总字节数。整轮汇总超限是 MULTI_AGENT_RESULT_LIMIT，父失败并保留已持久化任务；前端提供任务卡查看。
+
+资料引用保留每个 Knowledge Agent 原有 S1…S10。身份为 (run_id, task_id, source_id)，M1 只会有一个 knowledge 任务，但也按此分组。父正文每个领域区块引用其任务内来源；前端来源键与定位必须含 task_id，不能把兄弟任务的 S1 混用。GET knowledge/chunks 权限/版本校验继续复用。cited_source_ids 必须是对应检索事件中真实 source_id 的子集，失败任务不保留已引用集合。
+
+使用量保存 usage_breakdown={preparation: usage|null, planner: usage|null, tasks: [{task_id, usage|null}], complete: boolean}；preparation 包含本轮分类/摘要，task usage 只有覆盖该任务全部模型调用才算完整。usage 只允许 prompt_tokens/completion_tokens/total_tokens 三个非负整数。模型未提供的项不能当 0；complete 仅在分类、摘要、Planner、改写、工具决策和回答等所有实际调用都报告完整使用量时为 true。兼容的父 usage 仅在可完整汇总时返回总和，否则 null。当前适配器不能完整上报时 complete=false，task.usage=null，不把局部回答数字装进该字段。不能将局部数字宣称为真实整轮成本；日志可另记已报告回答使用量、调用次数与耗时，须说明统计范围。
+
+### M1-8 业务预览、权限与持久审计
+
+#### M1-8.1 一任务一业务域与独立确认
+
+venue_agent 只执行 list_venues/check_availability/list_reservations/preview_reservation；billing_agent 只执行 list_bills/preview_bill；general/knowledge 无业务工具。Planner 不持有工具权限。所有身份和资源授权继续在服务端工具与服务层处理，请求文字中的 user_id 不用于查询。
+
+场馆和账单草稿种类不同，可以作为两个独立任务并行生成各自预览。预览依然 10 分钟到期，必须通过授权 GET 恢复完整字段，再由用户分别点击确认；确认请求含 preview_id、confirmed=true、独立幂等键。聊天里的“全部确认”“确认预约并缴费”不能批量确认，不能注册 confirm_* 工具。
+
+#### M1-8.2 审计归属
+
+M1 前 tool_calls 只有 run_id，不能仅给 SSE 加 task_id 来恢复历史。M1 通过 **Alembic 0005_tool_task_id** 添加 nullable task_id VARCHAR(8) 和索引 (run_id, task_id, created_at, id)。down_revision=0004_business；M1 引入该迁移；当前完整 head 为 0009_knowledge_import，运行库通过 alembic current 单独核对。旧数据和非多任务运行 task_id=null；新多任务工具 task_id 必须为 t1…t4，并检查属于该父计划。
+
+ToolContext、ToolActivity、ToolCallRepository.start/finish/list_for_runs 与 AgentService._run 全链路传递 task_id。模型无权提供/修改该值，SQL 归属检查继续包含 user/cid/run；task_id 不单独构成授权。不新建任务表，最多四个任务快照存现有 Message metadata JSON，由单协调者串行更新；工具相关性用独立列保障审计与查询。未来需要跨进程续跑时再评估任务表。
+
+AgentExecutor 校验预览时，在既有 user/cid/run/agent/tool_call_id 校验上额外匹配 task_id、成功工具记录的 preview_id、预览类型/有效状态/到期时间。兄弟任务生成的合法 preview_id 不能被当前任务冒领。
+
+任务在预览已落库后回答模型失败时，真实预览不能消失：协调者按该任务成功审计记录收集实际 preview_ids，验证后在失败任务中保留，显示“本事项回答失败，存在已保存预览，请查看后决定是否确认”。顶层 preview_ids 是所有已验证、仍可访问的任务预览去重合集，不是预约/账单结果。恢复时业务面板仍用授权 API 读取实际状态，包括已取消/已过期；不得只依赖模型最后的 AgentResult。
+
+审计只增加任务 ID、状态、耗时和安全摘要，不保存完整 Planner 请求、原始工具参数/结果、提示词、模型推理或密钥。任务 content 属于受权聊天记录，沿用私人消息访问控制，不复制到日志或通用审计。
+
+### M1-9 metadata v3、事务、幂等与恢复
+
+现有 AutoMessageMetadata v2 严格要求单一 execution，不能塞多个目标。新增独立 MultiAgentMessageMetadata schema_version=3，与旧 knowledge v1、auto v2 做按版本区分的联合类型。仅开启多任务分支后从接受时的 auto v2 原子升级至 v3；单目标和开关关闭保持 v2。
+
+v3 顶层字段固定如下；额外字段拒绝，规划摘要、任务和聚合结果分别校验。
+
+| 字段 | 内容 |
+| --- | --- |
+| schema_version / answer_mode | 3 / auto |
+| answer_status | pending、answered、partial_answer、insufficient_evidence、needs_clarification、needs_split、pending_confirmation、failed、interrupted |
+| routing | 已有 RoutingSummary，必须 route_type=multi_agent |
+| orchestration | 下述完整对象 |
+| preview_ids | 已验证任务预览的去重集合，最多 16 个 |
+| usage_breakdown | 第 7 节的使用量对象；未产生调用时对应值为 null |
+
+orchestration 固定字段：schema_version=1、strategy=independent_parallel、planning_status=pending/running/completed/failed/interrupted、plan_decision=execute/needs_split/needs_clarification/null、plan_reason_code（第 3 节枚举或 null）、memory_context_version（非负整数或 null）、tasks（0–4 个 TaskSnapshot）、aggregate_status=pending/running/success/partial_success/failed/interrupted/skipped、error（安全 {code,message} 或 null）。不复制原始 plan JSON/提示词；TaskSnapshot 不保存自由推理，request_excerpt/objective 仅存当前执行内存。标题从 agent_id 映射恢复。
+
+接受运行、幂等键与 payload_hash_version=2 继续复用，指纹仍为会话/请求模式/原文，不加入服务端开关。相同 key 返回原 run 和已选择的策略，不因为开关改变重新规划。计划提交后 ordinal/agent/intent 不得变更。父运行只分类一次、Planner 最多一次，不在恢复/重发中再次调用。
+
+进入 multi 分支时先保存 v3 初值：planning_status=running、plan_decision/reason=null、tasks=[]、aggregate_status=pending。prepare 失败则 planning_status=failed；未调用 Planner 的超任务上限直接保存 completed/needs_split/unsupported_scope。执行计划提交后 planning_status=completed、aggregate_status=running；任务终态按第 4 节折叠。父级失败不回写已完成的 planning_status，只设置 aggregate_status/error；执行中断把未终止 tasks 标 interrupted。计划/任务摘要落库后不可由新开关值重选。
+
+协调者持有完整 v3 状态，逐次验证后写入。Repository.save_metadata / finish / terminal_metadata / 租约恢复均须显式分派 v1/v2/v3，不能旧逻辑覆盖新对象。子任务完成事务先写入 task snapshot，提交后才发 task_result；父最终 finish 同事务保存汇总正文、v3、run 终态。所有写入通过会话锁/_live 防止过期 worker 回写。不得让多个 worker 同时对整份 JSON 做 read-modify-write。
+
+GET /chat/runs/{run_id} 和历史返回持久化 v3 及已有 SQL tool_calls（含可空 task_id）。客户端 GET 不触发 Planner、子任务或写工具。崩溃恢复将未完成任务转 interrupted，保留 completed/failed 和对应正文/预览；父标 interrupted，不重建执行队列。若终态 COMMIT 结果未知，沿用先 GET/snapshot 核实的机制；未确认落库不得重试模型或宣告成功。
+
+任务落库与最后父正文之间可能有崩溃窗口，快照中任务卡能恢复已完成 content，即使父正文还空。恢复可用确定性 renderer 重建展示，但不把原 interrupted run 改成 completed。用户重试应发新 client_request_id 并明确所需事项，M1 无自动重跑失败任务 API。
+
+### M1-10 SSE 与前端契约
+
+HTTP 请求仍为原 /api/v1/chat/stream、answer_mode=auto；不新增客户端计划字段，不新增规划接口。accepted、routing_result 和父事件信封沿用当前 request_id/conversation_id/run_id/event_seq，所有序号由父事件出口递增。子任务只有局部状态，不分配自己的全局序号。
+
+| 事件 | 新增载荷（信封除外） | 顺序/持久化要求 |
+| --- | --- | --- |
+| planning_start | type、strategy=independent_parallel | v3 planning_status=running 先落库 |
+| plan_result | type、decision、reason_code、tasks: [{task_id,ordinal,intent,agent_id}] | 计划摘要与 queued 任务先落库；不发 objective/原始计划 |
+| task_start | type、task_id、agent_id | running 先落库，每任务最多一次 |
+| task_retrieval_result | type、task_id、agent_id、retrieval | retrieval 为既有 RetrievalEvent 除 kind 的字段；先更新对应 knowledge |
+| tool_start / tool_result | 既有活动字段，另有 task_id | 审计先落库；不得把兄弟工具合并到一个 Agent 状态 |
+| task_result | type、task: TaskSnapshot | completed 快照先落库；任务文本仅完整结果时发送 |
+| task_error | type、task: TaskSnapshot | failed 快照先落库；不发父 error 来中断兄弟 |
+| message_delta | 既有 content 等字段 | 所有任务终止后，只发送父汇总，按计划排序 |
+| done | 既有 ID/status/usage，另有 metadata_schema_version=3、answer_status、orchestration、preview_ids | 父 completed 已提交；partial_success 也是 completed |
+| error | 既有 code/message/request_id，另有可选 metadata_schema_version=3 | 仅父级失败/中断；随后按现有终止协议关闭，通过 GET 恢复详情 |
+
+M1 不增加 task_delta；避免未校验半截答复持久化和客户端多流混写。多任务分支不发送单目标 agent_start 或不带归属的 retrieval_result。plan_result 的拒绝决策 tasks=[]，随后固定提示和 done；规划故障走父 error。子任务之间事件可交错，但每个工具 start 在对应 result 前、task_start 在运行中事件前、task_result/task_error 只出现一个。唯一未启动即失败的例外是 queued → failed/TASK_NOT_STARTED：可直接发 task_error，前端不得为它伪造 task_start。取消导致的 queued → interrupted 通过父快照恢复，不广播虚假运行状态。
+
+新父错误码固定为 PLANNER_CONTEXT_LIMIT、PLANNER_INVALID_PLAN、PLANNER_TIMEOUT、PLANNER_UNAVAILABLE、MULTI_AGENT_ALL_TASKS_FAILED、MULTI_AGENT_RESULT_LIMIT、CHAT_TIMEOUT；存储故障沿用 RESULT_PERSIST_FAILED，其他已有身份/租约错误保留原码。全部子失败时发 MULTI_AGENT_ALL_TASKS_FAILED，具体失败留在 tasks。task_error.code 保留已有安全专业/工具错误，或使用 TASK_TIMEOUT / TASK_NOT_STARTED / TASK_RESULT_LIMIT / MULTI_AGENT_TOOL_LIMIT；父取消时任务 error.code=CLIENT_DISCONNECTED，租约/停机恢复沿用已有中断码。错误码仅供定位，不返回异常堆栈、原始供应商响应或模型原文。
+
+任务完成事件的信封沿用父 request_id/conversation_id/run_id/event_seq，task 按严格快照类型校验。
+
+完整字段由对应Pydantic Schema定义；服务端按下述不变量验证。
+
+前端 TypeScript 解码按版本区分，不将 v3 强转 v2。新增 MultiAgentStatus.vue 显示“规划中/等待/执行/完成/失败/中断”与各领域卡片；TaskSnapshot 校验 agent/intent 映射、唯一 ID/ordinal、状态和正文/来源一致性。坏事件使用现有错误与 GET 恢复路径，不能显示伪造完成。
+
+Pinia 以 (run_id, task_id) 更新任务，以 tool_call_id 更新工具；过期 run/会话切换/生成标记隔离沿用现有逻辑。父正文到来后任务卡默认只展示状态与查看详情入口，避免重复显示整段回答。资料按 task 分组，BusinessPanel 展示所有本人预览并分别确认。规划失败、部分失败与停止后的已完成结果都能由快照/刷新恢复，不靠仅存浏览器内存的计划。
+
+上线顺序必须先部署能解码 v3 的前端与后端，再显式开启 MULTI_AGENT_ENABLED；未知 v3 客户端不得被承诺兼容。开关关闭只阻止新多任务运行，不改写历史 v3 或正在执行的计划。
+
+## M2a 闭环协议
 
 ## 2. 两层循环与职责
 
@@ -116,24 +309,7 @@ input_bindings 只允许两种判别联合：
 
 只能引用此前批次的completed任务输出；本批任务互相引用、悬空引用、循环引用、对failed/interrupted输出绑定均拒绝。预览在任务失败后可恢复展示，但不因此允许其他任务把失败结果当作可执行输入。不存在通用JSONPath、表达式求值或从answer文本抽取金额后执行的通道。BindingRegistry在启动任务前解析绑定，工具网关每次执行时再次核对实际arguments与TaskAssignment的已解析输入和授权槽位；子Agent不能覆盖日期、金额、资源ID或绕过条件，冲突返回TASK_BINDING_INVALID。缺少的必需字段必须来自可验证的原文/授权草稿，否则请求澄清。
 
-~~~json
-{
-  "goal_ids": ["g1"],
-  "agent_id": "venue_agent",
-  "purpose": "prepare_reservation",
-  "search_query": null,
-  "objective": "按用户原先指定的日期和时段准备预约预览",
-  "request_excerpt": "如果该时段可用就帮我预览预约",
-  "input_bindings": [
-    {"kind": "output_ref", "source_task_id": "t1", "output_id": "o1", "source_field": "venue_id", "target_field": "venue_id"},
-    {"kind": "output_ref", "source_task_id": "t1", "output_id": "o1", "source_field": "date", "target_field": "date"},
-    {"kind": "output_ref", "source_task_id": "t1", "output_id": "o1", "source_field": "start_time", "target_field": "start_time"},
-    {"kind": "output_ref", "source_task_id": "t1", "output_id": "o1", "source_field": "end_time", "target_field": "end_time"}
-  ],
-  "execution_condition": {"kind": "availability_is_true", "source_task_id": "t1", "output_id": "o1"},
-  "supersedes_task_id": null
-}
-~~~
+完整字段由对应Pydantic Schema定义；服务端按下述不变量验证。
 
 这里只允许已有VenueAvailabilityOutput的字段流向对应预约槽位。源日期/时段必须在上游成功查询中出现；预览服务仍重新校验时段冲突，不把查询可用性当锁定承诺。固定映射只含venue_availability的venue_id/date/start_time/end_time到同名预约槽位，以及venue_list.selected_venue_id到venue_id；列表多候选而无用户选择时不能由模型任选。账单汇总金额、知识文本和预览ID不能作为新增写操作参数。M2a预览只接受显式或绑定的完整槽位：子任务开始前InputResolver汇合授权草稿/原文，缺字段可直接返回澄清报告，不调用现有会保存部分草稿的preview工具来补槽。
 
@@ -182,7 +358,7 @@ async def run_task(assignment, runtime):
     return await runtime.limit_result(assignment, tuple(observations))
 ~~~
 
-示例中runtime方法职责由第12节文件地图与实施计划定义。默认第4步（配置为5时第5步）若仍要动作则拒绝执行并生成AGENT_STEP_LIMIT结果，不先执行工具后才发现没有完成额度。任务/父deadline在每次模型调用、动作执行和提交前检查。
+示例中runtime是职责伪代码，实际实现见下文“实现定位”。默认第4步（配置为5时第5步）若仍要动作则拒绝执行并生成AGENT_STEP_LIMIT结果，不先执行工具后才发现没有完成额度。任务/父deadline在每次模型调用、动作执行和提交前检查。
 
 ## 6. TaskReport、类型输出与证据
 
@@ -206,33 +382,7 @@ failed任务的真实预览引用继续可授权恢复，但answer为空、outpu
 
 以下为第1批可用性查询的完整TaskReport示例。用户请求已明确gym-a与2026-12-18的18:00–19:00，任务t1只查询并输出真实模拟结果；目标g1包含后续条件预览，所以该子任务answered不代表g1已满足。服务端提交后Planner才能用第4.2节提议生成第2批任务；日期和可用性仅为协议示例，不代表运行环境的实际结果。
 
-~~~json
-{
-  "schema_version": 1,
-  "task_id": "t1",
-  "round_no": 1,
-  "agent_id": "venue_agent",
-  "goal_ids": ["g1"],
-  "execution_status": "completed",
-  "outcome": "answered",
-  "answer": "模拟查询显示该时段可用。[E1]",
-  "outputs": [{
-    "output_id": "o1",
-    "type": "venue_availability",
-    "evidence_refs": ["e1"],
-    "data": {
-      "venue_id": "gym-a", "date": "2026-12-18",
-      "start_time": "18:00", "end_time": "19:00", "available": true,
-      "observed_at": "2026-12-17T10:00:00+08:00", "simulated": true
-    }
-  }],
-  "evidence_refs": ["e1"],
-  "unresolved_items": [],
-  "preview_ids": [],
-  "error": null,
-  "elapsed_ms": 120
-}
-~~~
+完整字段由对应Pydantic Schema定义；服务端按下述不变量验证。
 
 ### 6.2 DomainOutput 判别联合
 
@@ -303,7 +453,7 @@ FinalAnswer由服务端补全decision、goal_statuses、preview_ids、evidence�
 
 ## 9. 预算、停止与错误
 
-以下配置已加入Settings、.env.example和可选Compose；代码实现时未修改真实.env；用户后续已启用，本轮仅核查。代码默认配置如下：
+以下是 Settings 的默认预算；Compose 仅显式映射部分配置，运行方式和启用依赖见运行手册：
 
 | 配置 | 推荐默认/硬上限 | 范围 |
 | --- | --- | --- |
@@ -312,7 +462,7 @@ FinalAnswer由服务端补全decision、goal_statuses、preview_ids、evidence�
 | PLANNER_MAX_ROUNDS | 3 / 3 | 执行批次，包括首次；停止评估不占新执行批次 |
 | PLANNER_MAX_TOTAL_TASKS | 8 / 8 | 所有批累计，不因失败/复用退款 |
 | PLANNER_MAX_TASKS_PER_ROUND | 4 / 4 | 每批同Agent至多一任务 |
-| PLANNER_REVIEW_TIMEOUT_SECONDS | 8 / 15 | 首次/复评每次上限，无网络自动重试 |
+| PLANNER_REVIEW_TIMEOUT_SECONDS | 8 / 15 | 首次/复评每次上限；父运行共享一次瞬态重试 |
 | PLANNER_COMPOSE_TIMEOUT_SECONDS | 12 / 20 | 最终合并一次 |
 | REACT_MAX_STEPS | 4 / 5 | 每任务动作决策，包含finish |
 | REACT_MAX_RETRIEVALS | 2 / 2 | 每knowledge任务检索次数，计共享工具额度 |
@@ -320,13 +470,13 @@ FinalAnswer由服务端补全decision、goal_statuses、preview_ids、evidence�
 | ORCHESTRATION_MAX_LLM_CALLS | 40 / 40 | 分类、摘要、Planner、改写、动作决策/回答全部实际LLM请求 |
 | ORCHESTRATION_FINALIZE_RESERVE_SECONDS | 8 / 最少5 | SQL结算、降级和父终态保留 |
 
-沿用M1并发默认2与任务超时35秒。启用M2a时CHAT_TOTAL_TIMEOUT_SECONDS推荐300、RUN_LEASE_SECONDS至少330；旧默认120/150不自动修改。启动校验要求父超时覆盖分类5+摘要5+(max_rounds+1)×review8+max_rounds×ceil(4/2)×task35+compose12+reserve8=272秒；使用配置实际值计算，依赖执行不延长父deadline。lease需大于父超时并至少预留30秒恢复宽限。
+沿用M1并发默认2与任务超时35秒。启用M2a时CHAT_TOTAL_TIMEOUT_SECONDS推荐300、RUN_LEASE_SECONDS至少330；旧默认120/150不自动修改。启动校验要求父超时覆盖分类5+摘要5+(max_rounds+2)×review8+max_rounds×ceil(4/2)×task35+compose12+reserve8+最大退避0.6=280.6秒；使用配置实际值计算，依赖执行不延长父deadline。lease需大于父超时并至少预留30秒恢复宽限。
 
-Planner控制决策至多4次（初次+3批后各一次）、compose至多1次，总计至多5次Planner模型请求。预留最后一次复评/合并的调用数；worker启动前校验剩余工具/LLM/时间预算。若未剩compose额度直接用固定renderer。每个实际LLM请求在可替换传输边界reserve一次，避免分类、RAG改写等旁路超额；Embedding调用仍由检索次数及现有超时约束，不混称LLM调用。
+Planner控制决策至多4次（初次+3批后各一次），父运行内额外瞬态重试至多1次，compose至多1次，总计至多6次Planner模型请求。预留最后一次复评/合并的调用数；worker启动前校验剩余工具/LLM/时间预算。若未剩compose额度或复评耗尽直接用固定renderer。每个实际LLM请求在可替换传输边界reserve一次，避免分类、RAG改写等旁路超额；Embedding调用仍由检索次数及现有超时约束，不混称LLM调用。
 
 stop条件包括用户停止、断线、父deadline、最大批次/任务/动作/请求次数、无进展、需要用户输入/确认、无支持能力。fatal存储/身份/权限/审计故障立即取消未完成任务；普通子失败保留兄弟结果，是否补只读任务由规则和Planner共同决定。预算耗尽属于有记录的部分终止，不声称解决。
 
-新增错误码拟定：PLANNER_DECISION_INVALID、PLANNER_REVIEW_TIMEOUT、PLANNER_COMPOSITION_INVALID、PLANNER_COMPOSITION_TIMEOUT、AGENT_ACTION_INVALID、AGENT_RESULT_INVALID、TASK_BINDING_INVALID、TASK_EVIDENCE_INVALID、ORCHESTRATION_NO_PROGRESS、ORCHESTRATION_BUDGET_EXHAUSTED。外部error仍含code/message/request_id；fatal错误沿用既有代码，不能被包装成可重试子错误。
+当前结构化错误包括：PLANNER_DECISION_INVALID、PLANNER_REVIEW_TIMEOUT、PLANNER_COMPOSITION_INVALID、PLANNER_COMPOSITION_TIMEOUT、AGENT_ACTION_INVALID、AGENT_RESULT_INVALID、TASK_BINDING_INVALID、TASK_EVIDENCE_INVALID、ORCHESTRATION_NO_PROGRESS、ORCHESTRATION_BUDGET_EXHAUSTED。外部error仍含code/message/request_id；fatal错误沿用既有代码，不能被包装成可重试子错误。
 
 ## 10. 持久化、版本与恢复
 
@@ -346,7 +496,7 @@ v4总JSON上限512KiB、每TaskReport含证据引用最多40KiB、每任务answe
 
 ### 10.2 0006迁移
 
-代码当前head为0006_agent_steps；已在隔离库验证迁移，并按后续用户授权完成开发库备份与升级。0006新增：
+0006 是步骤审计的结构增量，当前源码 head 为 0009_knowledge_import；运行库版本独立核查。0006 新增：
 
 - tool_calls补可空step_no整数，索引(run_id,task_id,step_no,created_at,id)；task_id现有VARCHAR(8)可容纳t1…t8，只调整v4路径的Schema校验，v3仍限制t1…t4。
 - 新增agent_steps：id UUID、run_id、conversation_id、user_id、task_id、step_no、action_kind、action_name、status、safe_summary JSON、error_code、elapsed_ms、created_at、finished_at。唯一(run_id,task_id,step_no)，父run/会话外键沿用既有归属约束。
@@ -354,7 +504,7 @@ v4总JSON上限512KiB、每TaskReport含证据引用最多40KiB、每任务answe
 
 2026-12-17 实际开发库迁移补充：新agent_steps沿用0001/0003的InnoDB、utf8mb4、utf8mb4_bin，保证复合外键与chat_runs字符排序规则一致。MySQL的DDL可能在版本更新前已提交，因此0006在线执行时先检查本迁移新增列/索引/表；仅跳过结构一致的已存在对象，缺失部分继续创建，结构不符立即停止。只通过Alembic完成恢复，不手动修改alembic_version、不关闭外键检查、不改变旧表排序规则。升级前保存整库SQL备份与旧行哈希；独立MySQL测试覆盖数据库默认排序规则不同以及部分DDL已提交后重入。
 
-步骤status固定为running/succeeded/failed/blocked/interrupted，action_kind为tool/retrieve/finish，action_name为静态工具名、knowledge_search或finish；safe_summary只含安全动作标签、字段名及错误/结果分类，不含参数值。步骤登记必须早于任何工具/检索执行，finish同样记录验证结果；无效模型动作记录AGENT_ACTION_INVALID，不能获得执行权。任务关闭统一结算悬空动作/工具。预览ID及preview_committed标记与业务预览在同一事务写入tool_calls.result_summary，投影/响应丢失后仅查SQL恢复，不重放prepare。0005旧行step_no=null，旧模式无需新步骤对象但新ORM部署前仍须迁移。SQLite base→head→0005→head→base和MySQL离线DDL、旧行保留、唯一索引及活动任务权限均需测试。
+步骤status固定为running/succeeded/failed/blocked/interrupted；原业务/知识动作action_kind为tool/retrieve/finish，私人记忆/学术按对应设计映射安全tool步骤，action_name为认可静态名称；safe_summary只含安全动作标签、字段名及错误/结果分类，不含参数值。步骤登记必须早于任何工具/检索执行，finish同样记录验证结果；无效模型动作记录AGENT_ACTION_INVALID，不能获得执行权。任务关闭统一结算悬空动作/工具。预览ID及preview_committed标记与业务预览在同一事务写入tool_calls.result_summary，投影/响应丢失后仅查SQL恢复，不重放prepare。0005旧行step_no=null，旧模式无需新步骤对象但新ORM部署前仍须迁移。SQLite base→head→0005→head→base和MySQL离线DDL、旧行保留、唯一索引及活动任务权限均需测试。
 
 ### 10.3 终止与恢复
 
@@ -371,7 +521,7 @@ GET/刷新/启动租约恢复不触发Planner、子Agent或任何动作；只把
 
 ## 11. SSE、前端与兼容发布
 
-现有/chat/stream请求和四种answer_mode不变，独立/intent/route仍not_dispatched。新增strategy路径只用于auto多目标，M2a执行的四类专业Agent全部使用统一ReActRuntime；显式chat/knowledge/tools及auto单目标继续旧接口与行为。若内部复用新runtime，必须通过旧结果/事件投影兼容测试；不把M2a多轮策略顺带用于单目标，不在本阶段改变路由门槛。
+现有/chat/stream请求和四种answer_mode不变，独立/intent/route仍not_dispatched。新增strategy路径只用于auto多目标，M2a执行的四类专业Agent全部使用统一ReActRuntime；显式chat/knowledge/tools及auto单目标继续旧接口与行为。若内部复用新runtime，必须通过旧结果/事件投影兼容测试；不把M2a多轮策略顺带用于单目标，路由阈值与降级见意图设计。
 
 v4在accepted/routing_result后首次发送orchestration_start（metadata_schema_version=4、strategy=planner_loop）；此前已提交初始目标槽位快照。后续执行事件携带round_no，任务事件另有task_id，动作事件另有step_no。非执行阶段round_no可空；父run/conversation/request身份和全局event_seq继续沿用现有出口。模型决策提议不直接上SSE，事件只投影已提交状态。
 
@@ -390,32 +540,13 @@ v4在accepted/routing_result后首次发送orchestration_start（metadata_schema
 
 前端按父run/round/task/step隔离状态，旧v3任务卡继续解码；v4展示第几批、任务状态、检索/工具安全进展、目标未解决事项、最终来源和每份真实预览。没有必要在产品界面展示模型预算、输入绑定、内部提示或推理。引用按父run/task/evidence定位，多次S1不会互相覆盖。
 
-停止后保留已完成卡片和真实预览；迟到事件不得复活终态任务。未知事件/版本或不合法跳转进入错误与GET恢复路径。部署先迁移0006并部署支持v4的前后端，再开启新开关；关闭PLANNER_LOOP_ENABLED只改变新运行策略，仍保留v4读取。旧开关开启且loop关闭继续M1，不改写历史。
+停止后保留已完成卡片和真实预览；迟到事件不得复活终态任务。未知事件/版本或不合法跳转进入错误与GET恢复路径。部署先迁移当前 head 并部署支持 v1–v5 的前后端，再开启新开关；关闭PLANNER_LOOP_ENABLED只改变新运行策略，仍保留v4读取。旧开关开启且loop关闭继续M1，不改写历史。
 
-## 12. 模块文件与接口
+## 实现定位
 
-以下为实现模块地图，实际差异与验证见实施记录。
+M1：schemas/orchestration.py、services/planner.py、orchestration.py、aggregation.py；M2a：schemas/agent_runtime.py、planner_loop.py、services/react_runtime.py、planner_loop.py、planner_loop_orchestration.py、planner_loop_state.py、agent_results.py。学术扩展对应 *_v5 模块，不放宽旧版类型。共享预算在 run_budget.py，步骤审计在 models/repositories/agent_steps.py，前端协议与组件在 services/plannerLoop.ts、components/PlannerLoopStatus.vue。
 
-| 文件 | 职责/接口 |
-| --- | --- |
-| backend/app/schemas/agent_runtime.py（新增） | GoalSpec、TaskAssignment、AgentAction、ActionObservation、TaskReport、DomainOutput、EvidenceRef |
-| backend/app/schemas/planner_loop.py（新增） | PlannerLoopRequest、PlannerLoopDecision、GoalAssessment、FinalAnswerDraft/FinalAnswer、metadata v4与严格事件payload |
-| backend/app/schemas/chat_metadata.py（新增） | v1–v4联合解码入口，仅依赖schema，旧版本不变量保留 |
-| backend/app/adapters/agent_runtime.py（新增） | AgentActionModel.propose_action(request) → AgentAction；复用现有模型传输，不接数据库 |
-| backend/app/adapters/planner.py、llm.py | 新增decide_loop(request)和compose_answer(request)替换协议；保留M1 plan_tasks |
-| backend/app/services/react_runtime.py（新增） | ReActRuntime.run_task(assignment, context, emit) → TaskReport；propose/execute_action/validate_finish/limit_result |
-| backend/app/services/agent_results.py（新增） | 可信类型输出/证据构建、结果校验、BindingRegistry和GoalValidator |
-| backend/app/services/planner_loop.py（新增） | PlannerLoopService.decide(state) → ValidatedDecision；compose(state) → FinalAnswer；TaskLedger/进展/控制循环 |
-| backend/app/services/planner_loop_orchestration.py、planner_loop_state.py、run_budget.py（新增） | 批次单协调者、状态追加与共享预算 |
-| backend/app/services/orchestration.py、dispatch.py | 复用单协调者/并发/取消；新增v4策略，不放宽v3不变量 |
-| backend/app/services/agents/*.py、agent.py | 专业策略接统一runtime；旧模式通过适配保留行为 |
-| backend/app/services/rag.py、tools.py、business.py、workflow.py | 检索适配、完整性/Decimal投影、白名单、审计、共享额度、预览去重与核实 |
-| backend/app/models/agent_steps.py、repositories/agent_steps.py（新增） | 步骤审计start/finish/settle、归属校验、历史与恢复 |
-| backend/app/models/tools.py、repositories/tools.py、chat.py | step关联、v4追加不变量、终态/lease恢复 |
-| backend/migrations/versions/0006_agent_steps.py（新增） | 仅迁移结构，保留历史版本 |
-| frontend/src/services/plannerLoop.ts、components/PlannerLoopStatus.vue（新增） | v4严格解码/状态机；独立组件显示批次与步骤 |
-
-依赖方向：基础schema不导入服务/Repository；agent_runtime可复用既有知识/业务只读类型，planner_loop依赖agent_runtime，M1 schema不反向导入v4。新的metadata联合解码入口放独立chat_metadata模块，repositories/API从入口分派v1/v2/v3/v4，避免循环导入。共享Quota协议放基础schema，不让工具服务导入Planner服务。
+基础 Schema 不导入服务/仓储；metadata 联合入口在 schemas/chat_metadata.py，按版本分派。协调者唯一写快照，运行时只发内部事件。依赖注入和可信输出绑定不能由模型自由文本替代。
 
 ## 13. 验收矩阵与文档完成标准
 
@@ -434,7 +565,14 @@ v4在accepted/routing_result后首次发送orchestration_start（metadata_schema
 | 停止/断线/租约恢复 | 未完成取消，任务/步骤/预览可恢复，GET零执行 |
 | 前端与旧历史 | v1–v4、局部错误继续流、多次检索来源、停止/迟到事件、独立预览确认 |
 
-代码阶段必须先失败测试再实现，使用同步屏障验证并发；真实Repository/Alembic集成验证落库、权限、审计和未知提交状态；模型HTTP替身验证实际传输。后端全量、前端测试/构建和迁移检查通过后才声称代码完成。真实供应商抽样、专用MySQL/Redis、浏览器和交付镜像如未执行单列，不复用M1的482/37作为M2a成绩。
+新增行为先写失败测试，使用同步屏障验证并发；SQL/Alembic 集成检查落库、权限、审计和未知提交状态，HTTP模型替身检查传输。真实供应商、外部依赖、浏览器和镜像另列证据；当前未通过的全量项见验证记录。
 
-本轮代码验收见实施记录。真实模型目标解释、语义充分性和引用忠实度抽样，以及真实MySQL/Redis并发、浏览器端到端与交付镜像重建未执行；不把离线Schema校验视为语义正确证明。M2b同批复杂DAG、同域多笔预览仍后置。
+验证范围见统一验证记录。真实模型目标解释、语义充分性和引用忠实度抽样，以及真实MySQL/Redis并发、浏览器端到端与交付镜像重建未执行；不把离线Schema校验视为语义正确证明。M2b同批复杂DAG、同域多笔预览仍后置。
 
+## 首次规划与复评故障恢复
+
+`planner_recovery.decide_with_recovery` 对网络、限流、模型超时、上游暂时不可用进行有限重试。各规划阶段合计每父 run 最多增加一次物理请求，每次仍受 `PLANNER_REVIEW_TIMEOUT_SECONDS=8` 和父剩余期限限制，保留最终合并与保存时间及至少一个模型额度。退避使用查询退避配置和 0.8–1.2 抖动；不重试鉴权、格式、权限或 SQL 错误。
+
+首次规划耗尽后返回 PLANNER_REVIEW_TIMEOUT 或 PLANNER_UNAVAILABLE，说明尚未启动子任务；不能要求核对不存在的业务结果。已有子结果时复评耗尽，停止新增任务，按已有证据校验目标状态并固定合并，保留成功报告、来源、预览和未完成原因，不重放工具。最终成功仍以 SQL 提交为准。
+
+默认 M2a 配置预算至少覆盖 `intent + summary + (max_rounds+2)×review + backoff×1.2 + max_rounds×ceil(tasks_per_round/concurrency)×task_timeout + compose + finalize`，当前默认组合约 280.6 秒，建议父超时/租约为 300/330 秒。Settings 校验实际组合，不能仅放大子阶段 timeout。公式是可行性约束，不是服务延迟承诺。

@@ -56,7 +56,7 @@ class RagService:
         self.counter = counter if counter is not None else Utf8TokenCounter()
         self.lexical, self.reranker, self.rewriter = lexical, reranker, rewriter
 
-    async def retrieve(self, query, context_budget=None, *, history=None):
+    async def retrieve(self, query, context_budget=None, *, history=None, document_id=None):
         started = monotonic()
         status = 'failed'
         timings, result = {}, {}
@@ -82,7 +82,7 @@ class RagService:
                     except (AppError, TimeoutError, ValidationError):
                         degraded.append('rewrite_unavailable')
                         rewritten = original
-                result = await self._retrieve(rewritten, context_budget, timings)
+                result = await self._retrieve(rewritten, context_budget, timings, document_id=document_id)
                 result.update(original_query=original, retrieval_query=rewritten, needs_clarification=False,
                               timings_ms=timings)
                 result['degraded_steps'] = degraded + result['degraded_steps']
@@ -96,9 +96,12 @@ class RagService:
                      status, timings['total'], result.get('revision'), len(result.get('items', [])),
                      len(result.get('sources', [])), result.get('degraded_steps', []))
 
-    async def _retrieve(self, query, context_budget, timings):
+    async def _retrieve(self, query, context_budget, timings, *, document_id=None):
         for attempt in range(2):
             snapshot = await self.repository.snapshot()
+            if document_id is not None:
+                version = await self.repository.published_version(document_id)
+                snapshot = {**snapshot, 'version_ids':[v for v in snapshot['version_ids'] if v == version]}
             if snapshot['profile'] != self.settings.embedding_profile:
                 raise AppError('EMBEDDING_PROFILE_MISMATCH', '向量配置与资料索引不一致，请离线重建。', 503)
             if self.settings.rag_max_cosine_distance is None:
@@ -145,7 +148,7 @@ class RagService:
             rows_by_id = {row['id']: row for row in rows}
             # A concurrent publish/disable can make a hit disappear. Recheck revision before classifying corruption.
             current = await self.repository.snapshot()
-            if current['revision'] != snapshot['revision'] or current['version_ids'] != snapshot['version_ids']:
+            if current['revision'] != snapshot['revision'] or (document_id is None and current['version_ids'] != snapshot['version_ids']):
                 if attempt == 0:
                     continue
                 raise AppError('KNOWLEDGE_CHANGED', '资料在检索期间发生变化，请重新提问。', 409)
@@ -204,7 +207,7 @@ class RagService:
                 items = await timed(timings, 'neighbors', self._neighbors(items[:min(5, self.settings.rag_top_k)], snapshot))
             if self.settings.rag_neighbors_enabled or self.settings.rag_rerank_enabled:
                 latest = await self.repository.snapshot()
-                if latest['revision'] != snapshot['revision'] or latest['version_ids'] != snapshot['version_ids']:
+                if latest['revision'] != snapshot['revision'] or (document_id is None and latest['version_ids'] != snapshot['version_ids']):
                     if attempt == 0:
                         continue
                     raise AppError('KNOWLEDGE_CHANGED', '资料在检索期间发生变化，请重新提问。', 409)
@@ -270,3 +273,51 @@ class RagService:
     async def source(self, chunk_id):
         row = await self.repository.chunk(chunk_id)
         return verified_source(row)
+
+    async def read(self, arguments):
+        from app.schemas.knowledge_reading import KnowledgeReadArgs, KnowledgeReadResult
+        from app.schemas.mcp import KnowledgeItem
+        try:
+            args = KnowledgeReadArgs.model_validate(arguments)
+        except ValidationError:
+            raise AppError('TOOL_ARGUMENTS_INVALID', '文档阅读参数无效。', 400) from None
+        async with asyncio.timeout(self.settings.rag_timeout_seconds):
+            snapshot = await self.repository.snapshot()
+            anchor = verified_source(await self.repository.chunk(args.anchor_chunk_id))
+            if anchor['version_id'] not in snapshot['version_ids']:
+                raise AppError('KNOWLEDGE_NOT_FOUND', '文档版本已更新或停用，请重新检索。', 404)
+            options = {}
+            if args.mode == 'section': options['heading_path'] = anchor.get('heading_path', [])
+            if args.mode == 'neighbors': options['around'] = anchor['chunk_index']
+            rows, total = await self.repository.document_chunks(anchor['version_id'],
+                offset=0 if args.mode == 'outline' else args.offset,
+                limit=10000 if args.mode == 'outline' else args.limit, **options)
+            items, outline, used = [], [], 0
+            if args.mode == 'outline':
+                seen = set()
+                for row in rows:
+                    key = tuple(row.get('heading_path', []))
+                    if key in seen: continue
+                    seen.add(key)
+                    outline.append(dict(heading_path=list(key), anchor_chunk_id=row['id'], chunk_index=row['chunk_index']))
+                total = len(outline)
+                outline = outline[args.offset:args.offset + min(args.limit, 200)]
+                next_offset = args.offset + len(outline)
+                truncated = next_offset < total
+            else:
+                truncated = False
+                for row in rows:
+                    row = verified_source(row)
+                    cost = self.counter.count_text(json.dumps(row, ensure_ascii=False))
+                    if used + cost > min(args.context_budget, 24000):
+                        truncated = True
+                        break
+                    items.append({k:v for k,v in row.items() if k in KnowledgeItem.model_fields})
+                    used += cost
+                next_offset = args.offset + len(items)
+            latest = await self.repository.snapshot()
+            if latest['revision'] != snapshot['revision'] or anchor['version_id'] not in latest['version_ids']:
+                raise AppError('KNOWLEDGE_CHANGED', '阅读期间文档已更新，请重新检索。', 409)
+            return KnowledgeReadResult(document_id=anchor['document_id'], version_id=anchor['version_id'],
+                knowledge_base_revision=snapshot['revision'], items=items, outline=outline, total=total,
+                next_offset=min(next_offset, total), has_more=next_offset < total, truncated=truncated).model_dump()

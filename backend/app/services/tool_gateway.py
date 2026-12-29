@@ -9,6 +9,7 @@ from app.core.errors import AppError, current_request_id
 from app.schemas.mcp import GatewayResult, Invocation
 from app.services.tool_registry import contracts
 from app.adapters.mcp_context import arguments_digest
+from app.services.tool_recovery import retry_read
 
 log = logging.getLogger(__name__)
 
@@ -33,19 +34,19 @@ class ToolGateway:
             raise AppError('TOOL_AUDIT_UNAVAILABLE', '工具审计暂时不可用。', 503) from None
         started = monotonic()
         status, code, error_type, result_summary = 'failed', None, None, None
-        ticket, failure, data = None, None, None
+        failure, data = None, None
         try:
             await emit('tool_start', row)
             if contract is None or (policy is not None and request.name not in policy.allowed_tools):
                 raise AppError('TOOL_NOT_ALLOWED', '该工具未开放。', 400)
             if call.agent_id is not None:
                 from app.schemas.agent import AGENT_TOOLS
-                allowed = frozenset({'knowledge_search'}) if call.agent_id == 'knowledge_agent' else frozenset({'search_papers','get_paper'}) if call.agent_id == 'academic_agent' else AGENT_TOOLS.get(call.agent_id, frozenset())
+                allowed = frozenset({'knowledge_search','knowledge_read'}) if call.agent_id == 'knowledge_agent' else frozenset({'search_papers','get_paper'}) if call.agent_id == 'academic_agent' else AGENT_TOOLS.get(call.agent_id, frozenset())
                 if request.name not in allowed:
                     raise AppError('TOOL_NOT_ALLOWED', '该 Agent 没有对应工具权限。', 400)
             if call.purpose is not None:
                 from app.schemas.agent_runtime import PURPOSES
-                allowed = frozenset({'knowledge_search'}) if call.purpose == 'retrieve_evidence' else frozenset({'search_papers','get_paper'}) if call.purpose == 'research_papers' else PURPOSES.get(call.purpose, (None, frozenset()))[1]
+                allowed = frozenset({'knowledge_search','knowledge_read'}) if call.purpose == 'retrieve_evidence' else frozenset({'search_papers','get_paper'}) if call.purpose == 'research_papers' else PURPOSES.get(call.purpose, (None, frozenset()))[1]
                 if request.name not in allowed:
                     raise AppError('TOOL_NOT_ALLOWED', '该任务没有对应工具权限。', 400)
             try: arguments = contract.input_type.model_validate(request.arguments).model_dump()
@@ -53,7 +54,7 @@ class ToolGateway:
                 raise AppError('TOOL_ARGUMENTS_INVALID', '工具参数不符合要求。', 400) from None
             projection = 'runtime_v1' if getattr(context, 'step_no', None) is not None else 'legacy_v1'
             read_key = None
-            if call.budget is not None and call.purpose is not None:
+            if call.budget is not None:
                 if contract.effects == 'preview':
                     await call.budget.reserve_preview(request.name)
                 else:
@@ -68,16 +69,36 @@ class ToolGateway:
                 if call.budget is None:
                     raise AppError('ORCHESTRATION_BUDGET_EXHAUSTED', '检索改写缺少父运行预算。', 503)
                 await call.budget.reserve_llm()
-            timeout = self.settings.mcp_knowledge_timeout_seconds if request.name == 'knowledge_search' else self.settings.academic_tool_timeout_seconds if contract.server_id == 'academic' else self.settings.tool_timeout_seconds
+            timeout = self.settings.mcp_knowledge_timeout_seconds if contract.server_id == 'knowledge' else self.settings.academic_tool_timeout_seconds if contract.server_id == 'academic' else self.settings.tool_timeout_seconds
             deadline = min(call.deadline, monotonic()+timeout)
             async with asyncio.timeout_at(deadline):
                 await self.client.discover(contract.server_id, deadline=deadline)
-                ticket = await self.store.issue(Invocation(server_id=contract.server_id, name=request.name,
-                    arguments_digest=arguments_digest(arguments), context={} if contract.server_id == 'academic' else context.model_dump(),
-                    tool_call_id=row['tool_call_id'], projection_mode=projection,
-                    expires_at=time()+min(self.settings.mcp_ticket_ttl_seconds, max(0, deadline-monotonic())),
-                    request_id=current_request_id.get() or str(uuid4()), working_history=working_history, rewrite_reserved=bool(working_history)))
-                data = await self.client.call(contract.server_id, request.name, arguments, ticket=ticket, deadline=deadline, projection=projection)
+                async def operation():
+                    ticket = await self.store.issue(Invocation(server_id=contract.server_id, name=request.name,
+                        arguments_digest=arguments_digest(arguments), context={} if contract.server_id == 'academic' else context.model_dump(),
+                        tool_call_id=row['tool_call_id'], projection_mode=projection,
+                        expires_at=time()+min(self.settings.mcp_ticket_ttl_seconds, max(0, deadline-monotonic())),
+                        request_id=current_request_id.get() or str(uuid4()), working_history=working_history, rewrite_reserved=bool(working_history)))
+                    try:
+                        return await self.client.call(contract.server_id, request.name, arguments, ticket=ticket, deadline=deadline, projection=projection)
+                    finally:
+                        try:
+                            await self.store.cancel(ticket)
+                        except AppError:
+                            log.warning('mcp_ticket_cleanup_unavailable tool_call_id=%s', row['tool_call_id'])
+                if contract.effects == 'preview':
+                    data = await operation()
+                else:
+                    async def reserve_physical_retry():
+                        if read_key is not None:
+                            await call.budget.reserve_read(read_key)
+
+                    data, _ = await retry_read(operation, deadline=deadline,
+                        # ReadAttemptLedger allows at most two executions of
+                        # one normalized read in a parent run.
+                        max_attempts=min(self.settings.tool_retry_max_attempts, 2 if read_key is not None else self.settings.tool_retry_max_attempts),
+                        backoff_seconds=self.settings.tool_retry_backoff_seconds,
+                        before_retry=reserve_physical_retry if read_key is not None else None)
                 await self.audit.authorize_invocation(context, row['tool_call_id'], request.name)
                 if read_key is not None: await call.budget.finish_read(read_key, True)
             result_summary = {'server_id':contract.server_id, 'contract_version':1, 'cache_status':'disabled',
@@ -97,10 +118,6 @@ class ToolGateway:
         finally:
             async def settle():
                 async with asyncio.timeout(5):
-                    try:
-                        if ticket is not None: await self.store.cancel(ticket)
-                    except AppError:
-                        log.warning('mcp_ticket_cleanup_unavailable tool_call_id=%s', row['tool_call_id'])
                     return await self.audit.finish(context, row['tool_call_id'], status, round((monotonic()-started)*1000),
                         code=code, error_type=error_type, result_summary=result_summary)
             cleanup = asyncio.create_task(settle())

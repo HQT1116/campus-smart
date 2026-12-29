@@ -68,6 +68,16 @@ def events(response):
     return [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith('data: ')]
 
 
+async def test_first_technical_design_question_gets_answer_when_classification_model_times_out(campus):
+    client,app,cid,classifier,model=campus
+    classifier.failure=AppError('MODEL_TIMEOUT','分类模型超时。',503)
+    rows=events(await send(campus,text='设计agent，如何设计长期记忆'))
+    route=next(row['routing'] for row in rows if row['type']=='routing_result')
+    assert route['route_type']=='single_agent' and route['target_agents']==['general_agent']
+    assert rows[-1]['type']=='done' and model.calls==1
+    assert not any(row['type']=='orchestration_start' for row in rows)
+
+
 @pytest.mark.parametrize('label,agent', [('general','general_agent'),('venue','venue_agent'),('billing','billing_agent')])
 async def test_auto_single_executes_and_restores_metadata(campus, label, agent):
     client, app, cid, classifier, model = campus
@@ -144,14 +154,16 @@ async def test_selected_unavailable_dependency_retains_route_and_fails(campus,la
     assert snapshot['assistant_message']['metadata']['routing']['intents'] == [label]
 
 
-async def test_classifier_failure_is_error_not_successful_clarification(campus):
+async def test_classifier_failure_falls_back_to_template_matchers(campus):
     client, _, _, classifier, model = campus
     classifier.failure = AppError('MODEL_RATE_LIMITED','模型暂时不可用。',503)
     records = events(await send(campus))
-    assert [e['type'] for e in records] == ['accepted','error']
-    assert records[-1]['code'] == 'MODEL_RATE_LIMITED' and model.calls == 0
+    assert [e['type'] for e in records] == ['accepted','routing_result','agent_start','message_delta','done']
+    assert records[1]['routing']['source'] == 'fusion'
+    assert records[1]['routing']['intents'] == ['billing']
+    assert model.calls == 1
     meta = (await client.get('/api/v1/chat/runs/' + records[0]['run_id'])).json()['data']['assistant_message']['metadata']
-    assert meta['routing'] is None and meta['execution']['status'] == 'failed'
+    assert meta['routing']['source'] == 'fusion' and meta['execution']['status'] == 'completed'
 
 
 async def test_general_auto_does_not_require_business_or_rag(campus):

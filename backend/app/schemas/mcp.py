@@ -74,6 +74,7 @@ class SourceReadInvocation(StrictModel):
 class KnowledgeSearchArgs(StrictModel):
     query: str = Field(min_length=1, max_length=1000)
     context_budget: int | None = Field(default=None, ge=1, le=24000)
+    document_id: str | None = Field(default=None, min_length=1, max_length=128)
     @model_validator(mode='after')
     def nonempty(self):
         if not self.query.strip(): raise ValueError('Empty query')
@@ -88,6 +89,7 @@ class KnowledgeItem(StrictModel):
     title: str
     content: str
     content_hash: str
+    chunk_index: int | None = None
     heading_path: list[str] = Field(default_factory=list)
     line_start: int | None = None
     line_end: int | None = None

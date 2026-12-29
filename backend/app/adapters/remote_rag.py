@@ -13,14 +13,22 @@ from app.services.run_budget import current_budget
 class RemoteRagService:
     def __init__(self, gateway, settings): self.gateway, self.settings = gateway, settings
 
-    async def retrieve(self, query, context_budget=None, *, history=None, gateway_context=None):
+    async def retrieve(self, query, context_budget=None, *, history=None, gateway_context=None, document_id=None):
         if gateway_context is None:
             raise AppError('MCP_CONTEXT_INVALID', '检索缺少可信运行上下文。', 403)
         async def silent(*_): pass
         result = await self.gateway.invoke(gateway_context, ToolRequest(id=str(uuid4()), name='knowledge_search',
-            arguments=dict(query=query, context_budget=context_budget)), silent, history=history)
+            arguments=dict(query=query, context_budget=context_budget, document_id=document_id)), silent, history=history)
         data = result.data
         return {**data, 'revision':data['knowledge_base_revision'], 'context':''}
+
+    async def read(self, arguments, *, gateway_context=None):
+        if gateway_context is None:
+            raise AppError('MCP_CONTEXT_INVALID', '阅读缺少可信运行上下文。', 403)
+        async def silent(*_): pass
+        result = await self.gateway.invoke(gateway_context, ToolRequest(id=str(uuid4()),
+            name='knowledge_read', arguments=arguments), silent)
+        return result.data
 
     async def source(self, chunk_id, *, user):
         store = self.gateway.store

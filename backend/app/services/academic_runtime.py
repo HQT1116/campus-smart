@@ -12,6 +12,7 @@ from app.schemas.papers import PaperRecord
 from app.schemas.tools import ToolContext,RuntimeToolContext,ToolRequest
 from app.schemas.mcp import GatewayCallContext
 from app.services.run_budget import current_budget,RunBudgetState
+from app.services.tool_recovery import retry_read, safe_error, recoverability
 
 
 @dataclass(frozen=True)
@@ -54,6 +55,7 @@ class AcademicRuntime:
     def __init__(self,model,gateway,audit=None,*,settings=None,memory=None):
         self.model,self.gateway,self.audit=model,gateway,audit
         self.memory=memory
+        self.settings=settings
         self.timeout=getattr(settings,'academic_timeout_seconds',60)
         self.max_tools=getattr(settings,'academic_max_tool_calls',3)
 
@@ -118,9 +120,25 @@ class AcademicRuntime:
                         recalled=await self.memory.recall(scoped,consumer,prepared,{'phase':'research' if step_no==1 else 'compose'})
                     request=AcademicRequest(message=context.message,objective=objective,observations=observations,
                         step_no=step_no,finish_only=step_no>self.max_tools,history=history,summary=summary,memory_observations=recalled)
-                    raw=await self.model.academic_action(request)
-                    try: action=AcademicActionAdapter.validate_python(raw.model_dump() if hasattr(raw,'model_dump') else raw)
-                    except (ValidationError,ValueError,TypeError): invalid('AGENT_ACTION_INVALID')
+                    try:
+                        raw=await self.model.academic_action(request)
+                    except RuntimeError:
+                        # A model that cannot produce a follow-up after a
+                        # recoverable observation still gets the concrete
+                        # observed error, rather than a generic wrapper.
+                        if observations and observations[-1].status=='failed' and observations[-1].error:
+                            error=observations[-1].error
+                            raise AppError(error['code'],error['message'],503) from None
+                        raise
+                    raw_value=raw.model_dump() if hasattr(raw,'model_dump') else raw
+                    try: action=AcademicActionAdapter.validate_python(raw_value)
+                    except (ValidationError,ValueError,TypeError):
+                        raw_name=raw_value.get('name') if isinstance(raw_value,dict) else None
+                        name=raw_name if raw_name in ('search_papers','get_paper') else 'search_papers'
+                        observations.append(AcademicObservation(step_no=step_no,name=name,status='failed',
+                            error={'code':'AGENT_ACTION_INVALID','message':'学术工具参数结构无效，请重新生成。',
+                                   'recoverability':'invalid_input','attempts':1}))
+                        continue
                     if action.kind=='finish':
                         async with step_scope(step_no,'finish','finish',[]):
                             refs=set(action.cited_source_ids)
@@ -138,22 +156,45 @@ class AcademicRuntime:
                     args=action.arguments
                     if action.name=='get_paper':
                         allowed={(p,v) for p,v in known|mentioned if p==args.paper_id}
-                        if not any(v is None or v==args.version for _,v in allowed): invalid('TASK_BINDING_INVALID')
+                        if not any(v is None or v==args.version for _,v in allowed):
+                            observations.append(AcademicObservation(step_no=step_no,name=action.name,status='failed',
+                                error={'code':'TASK_BINDING_INVALID','message':'论文 ID 或版本不是当前问题/本任务已验证结果。',
+                                       'recoverability':'invalid_input','attempts':1}))
+                            continue
                     else:
                         # Author/date/category filters become immutable after first search.
                         # Explicit typed filters in current text are enforced before any call.
                         filters={k:v for k,v in args.model_dump().items() if k in ('authors','categories','submitted_from','submitted_to')}
                         if search_filters is not None and filters!=search_filters: invalid('TASK_BINDING_INVALID')
-                        validate_explicit_filters(getattr(task,'request_excerpt',None) or context.message,args)
+                        try:
+                            validate_explicit_filters(getattr(task,'request_excerpt',None) or context.message,args)
+                        except AppError as exc:
+                            observations.append(AcademicObservation(step_no=step_no,name=action.name,status='failed',
+                                error=safe_error(exc)))
+                            continue
                         search_filters=filters
                     tool_context=RuntimeToolContext(user_id=context.user_id,conversation_id=context.conversation_id,
                         run_id=context.run_id,task_id=task.task_id,step_no=step_no) if task and hasattr(task,'round_no') else ToolContext(
                         user_id=context.user_id,conversation_id=context.conversation_id,run_id=context.run_id,
                         task_id=task.task_id if task else None)
                     async with step_scope(step_no,'tool',action.name,sorted(type(args).model_fields)):
-                        result=await self.gateway.invoke(GatewayCallContext(tool_context,deadline,budget,
-                            agent_id='academic_agent',purpose='research_papers'),
-                            ToolRequest(id=f'academic_{step_no}',name=action.name,arguments=args.model_dump()),emit,quota=quota)
+                        async def operation():
+                            return await self.gateway.invoke(GatewayCallContext(tool_context,deadline,budget,
+                                agent_id='academic_agent',purpose='research_papers'),
+                                ToolRequest(id=f'academic_{step_no}',name=action.name,arguments=args.model_dump()),emit,quota=quota)
+                        try:
+                            result, attempts = await retry_read(operation, deadline=deadline,
+                                # MCP gateway owns transport retries. Direct
+                                # adapters used by the standalone runtime get
+                                # the same bounded policy here.
+                                max_attempts=1 if hasattr(self.gateway, 'settings') else getattr(self.settings, 'tool_retry_max_attempts', 3),
+                                backoff_seconds=getattr(self.settings, 'tool_retry_backoff_seconds', .5))
+                        except Exception as exc:
+                            observations.append(AcademicObservation(step_no=step_no,name=action.name,status='failed',
+                                error=safe_error(exc, write=False)))
+                            if recoverability(getattr(exc,'code','TOOL_DEPENDENCY_ERROR')) == 'fatal':
+                                raise
+                            continue
                         papers=[PaperRecord.model_validate(p) for p in result.data.get('items',[result.data['paper']] if 'paper' in result.data else [])]
                         ids=[]
                         for paper in papers:
@@ -170,7 +211,7 @@ class AcademicRuntime:
                                 source=source.model_copy(update={'source_id':entry.evidence_id.upper()})
                             sources[source.source_id]=source;ids.append(source.source_id)
                         delivered=papers[:len(ids)]
-                        observations.append(AcademicObservation(step_no=step_no,name=action.name,papers=delivered,
+                        observations.append(AcademicObservation(step_no=step_no,name=action.name,status='succeeded',papers=delivered,
                             source_ids=ids,coverage=result.data.get('coverage','single'),cache_status=result.data['cache_status']))
                     if evidence is not None:
                         await emit('task_retrieval_result',dict(task_id=task.task_id,round_no=task.round_no,step_no=step_no,

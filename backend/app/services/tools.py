@@ -9,6 +9,9 @@ from pydantic import ValidationError
 from app.core.errors import AppError
 from app.schemas.tools import EmptyArguments, AvailabilityArguments
 from app.schemas.business import ReservationSlots, BillSlots, BusinessPreviewResult, ClarificationResult
+from app.services.tool_recovery import retry_read
+from app.services.run_budget import current_budget
+from app.services.agent_results import canonical
 
 log = logging.getLogger(__name__)
 REGISTRY = {
@@ -32,10 +35,9 @@ class ToolExecutor:
                  'parameters': schema.model_json_schema()}} for name, (schema, description) in REGISTRY.items()
                 if policy is None or name in policy.allowed_tools]
 
-    async def execute(self, context, request, emit, *, policy=None, quota=None, gateway_context=None):
+    async def execute(self, context, request, emit, *, policy=None, quota=None, gateway_context=None, read_reserved=False):
         if self.gateway is not None:
             from app.schemas.mcp import GatewayCallContext
-            from app.services.run_budget import current_budget
             budget = current_budget.get()
             call = gateway_context or GatewayCallContext(context, min(monotonic()+self.settings.tool_timeout_seconds,
                 budget.deadline if budget else float('inf')), budget=budget)
@@ -63,26 +65,43 @@ class ToolExecutor:
                 arguments = REGISTRY[request.name][0].model_validate(request.arguments)
             except ValidationError:
                 raise AppError('TOOL_ARGUMENTS_INVALID', '工具参数不符合要求，请补充场馆和有效日期。', 400) from None
-            async with asyncio.timeout(self.settings.tool_timeout_seconds):
+            async def operation():
                 if request.name == 'list_venues':
-                    result = await self.business.list_venues()
-                elif request.name == 'check_availability':
-                    result = await self.business.check_availability(arguments.venue_id, arguments.date)
-                elif request.name == 'list_bills':
-                    result = await (self.business.runtime_bills(context.user_id) if getattr(context,'step_no',None) is not None
-                                    else self.business.list_bills(context.user_id))
-                elif request.name == 'list_reservations':
-                    result = await (self.business.runtime_reservations(context.user_id) if getattr(context,'step_no',None) is not None
-                                    else self.business.list_reservations(context.user_id))
+                    return await self.business.list_venues()
+                if request.name == 'check_availability':
+                    return await self.business.check_availability(arguments.venue_id, arguments.date)
+                if request.name == 'list_bills':
+                    return await (self.business.runtime_bills(context.user_id) if getattr(context,'step_no',None) is not None
+                                  else self.business.list_bills(context.user_id))
+                if request.name == 'list_reservations':
+                    return await (self.business.runtime_reservations(context.user_id) if getattr(context,'step_no',None) is not None
+                                  else self.business.list_reservations(context.user_id))
+                if self.workflow is None:
+                    raise AppError('TOOL_DEPENDENCY_ERROR', '校园服务暂时不可用。', 503)
+                value = await self.workflow.prepare(context.user_id,
+                    'reservation' if request.name == 'preview_reservation' else 'bill',
+                    arguments.model_dump(exclude={'reset'},exclude_none=True),context.conversation_id,
+                    context=context, reset=arguments.reset)
+                output = ClarificationResult if value.get('status') == 'needs_clarification' else BusinessPreviewResult
+                return output.model_validate(value).model_dump()
+            async with asyncio.timeout(self.settings.tool_timeout_seconds):
+                if request.name.startswith('preview_'):
+                    result = await operation()
                 else:
-                    if self.workflow is None:
-                        raise AppError('TOOL_DEPENDENCY_ERROR', '校园服务暂时不可用。', 503)
-                    result = await self.workflow.prepare(context.user_id,
-                        'reservation' if request.name == 'preview_reservation' else 'bill',
-                        arguments.model_dump(exclude={'reset'},exclude_none=True),context.conversation_id,
-                        context=context, reset=arguments.reset)
-                    output = ClarificationResult if result.get('status') == 'needs_clarification' else BusinessPreviewResult
-                    result = output.model_validate(result).model_dump()
+                    budget = current_budget.get()
+                    read_key = canonical([context.user_id, context.conversation_id, request.name, arguments.model_dump()]) if budget is not None else None
+                    if read_key is not None and not read_reserved:
+                        await budget.reserve_read(read_key)
+                    async def reserve_physical_retry():
+                        if read_key is not None:
+                            await budget.reserve_read(read_key)
+
+                    result, _ = await retry_read(operation, deadline=monotonic()+self.settings.tool_timeout_seconds,
+                        max_attempts=self.settings.tool_retry_max_attempts,
+                        backoff_seconds=self.settings.tool_retry_backoff_seconds,
+                        before_retry=reserve_physical_retry if read_key is not None else None)
+                    if read_key is not None:
+                        await budget.finish_read(read_key, True)
             serialized = json.dumps(result, ensure_ascii=False, allow_nan=False)
             if len(serialized.encode('utf-8')) > self.settings.tool_result_max_bytes:
                 raise AppError('TOOL_RESULT_LIMIT', '查询结果超过本轮容量，请缩小查询范围。', 503)

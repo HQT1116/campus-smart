@@ -1,12 +1,8 @@
-# 场馆与账单工具设计
+# 场馆与账单模拟业务
 
-2026-12-21 MCP/学术增量已实现、默认关闭：venue四工具和billing两工具已通过独立MCP Server提供；复用原领域/工作流服务。平台网关管准入/预算/审计，Server最终校验归属；预览同事务关联准确tool_call_id，丢响应读SQL，confirm仍仅用户独立HTTP。 见 [实施记录](../implementation-mcp.md)、[MCP设计](mcp-tools.md) 和 [学术设计](academic-agent.md)。下文原阶段范围保持历史含义。
+领域服务 BusinessQueryService/BusinessWorkflowService，仓储 BusinessRepository，SQLBusinessAdapter 适配数据。HTTP 表单可脱离模型使用；自然语言业务还需 AGENT_ENABLED。MCP 场馆四工具和账单两工具复用同一服务，不复制另一套业务状态。
 
-2026-12-20现状：M2a与三级记忆均已实现，代码默认关闭。Planner分批规划/复评/合并、子Agent结构化ReAct、可信结果与跨批绑定见 [设计](planner-react-orchestration.md) 和 [实施记录](../implementation-planner-react.md)。本机数据库已于2026-12-18备份迁移至0007；跨会话情景/可选偏好、主动搜索及命中后原文回查见 [三级记忆设计](three-level-memory.md)。私人记忆不作公共证据、业务参数绑定或确认。磁盘配置、启动阻塞与真实验证范围以 [交接](../HANDOFF.md) 为准。
-
-2026-12-16 多 Agent M1 已实现，默认关闭：每类业务 Agent 最多一个任务，避免同一 (conversation_id, kind) 草稿混写；场馆与账单可独立并行。工具审计含服务端 task_id，预览校验匹配任务；回答失败后仍按成功审计恢复已保存预览。Planner/聊天不能确认预览，每份由用户分别确认并使用独立幂等键。M1引入0005，本机库现为0006；M2a还按持久化状态恢复预览，不能重放prepare；见 [技术设计](multi-agent-orchestration.md) 和 [实施记录](../implementation-multi-agent.md)。
-
-## 阶段 5 实施契约（2026-12-15）
+## 业务规则与事务
 
 业务改为 SQL 持久化的模拟服务，使用 Alembic 0004_business 建表并初始化 gym-a/court-b 两个场馆。预约仅支持 18:00–19:00、19:00–20:00 两个单独时段；日期按 Asia/Shanghai 校验，禁止过去日期。账单类型为 facility_fee、utilities、other，金额大于零、不超过 100000 元且最多两位小数，截止日期不得早于当天。服务层处理校验和状态转换，数据库适配器/仓储处理存取与锁。
 
@@ -26,6 +22,23 @@ Agent 工具提供 list_venues、check_availability、list_reservations、list_b
 
 首版数据为模拟存储，接口和服务层不依赖前端页面，后续可替换为真实校园系统适配器。
 
-阶段 4 历史：首批三个只读工具使用内存模拟。阶段 5 已按本文首节替换为持久化服务，查询输出不带 user_id/created_at，重启保留数据。历史见 [工具实施记录](../implementation-tools.md)。
 
-2026-12-08 的内存 HTTP 接口现已替换；旧直接提交业务参数的 confirm 正文返回 VALIDATION_ERROR，必须先创建持久化预览。
+## 草稿、预览、结果的区别
+
+BusinessDraft 用于多轮槽位，按服务端 user/conversation/kind 隔离；BusinessPreview 是完整不可变快照；Reservation/Bill 是确认后结果。预览不是时段锁，也不是结果，取消预览不能取消已确认预约。当前没有真实支付、缴费核销、预约取消/退款和场馆管理。
+
+Agent 部分槽位输入只允许有授权且活动的聊天运行；HTTP preview 要求完整字段，可选 conversation_id 也要归属校验。参数改变取消旧待确认快照，不能在前端改卡片后沿用旧 preview_id。M2a 子任务缺槽位直接产生澄清报告，不用 preview 写入来试探参数；每父 run 同类预览最多一次，失败不返还额度。
+
+确认锁顺序为会话（若有关联）→预览→场馆，MySQL 行锁并强制刷新已加载状态；SQLite 测试用 BEGIN IMMEDIATE。预约的 venue/date/start_time 唯一约束处理抢占；业务结果、预览 confirmed 和 business_events 同事务提交，审计失败全部回滚。竞争后可读已提交结果，不重新执行写入。
+
+## HTTP 与前端
+
+预约 preview 输入 venue_id/date/start_time/end_time；账单 preview 输入 bill_type/amount/due_date。金额 HTTP 单位为元，数据库 Numeric(12,2)；运行时可信账单输出 amount_cents 是整数分，不能混用。confirm 仅 preview_id/confirmed=true/idempotency_key；false、数字1、旧字段正文及 user_id 均拒绝。
+
+预览响应有 preview_id/kind/conversation_id/status/fields/result/simulated/created_at/expires_at。前端 BusinessPanel 展示全字段，双击合并在途请求；同预览主动重试复用原 key。刷新/聊天结束/断流恢复都只 GET；不要自动重发预览或确认。切换会话清旧卡并拒迟到结果。
+
+本人资源不存在或越权统一404；列表最多100条。查询可有限恢复，写入只在明确授权和幂等保障下进行。模型/记忆/历史说“确认”不授权；没有 confirm_* 模型工具。
+
+## 验证
+
+test_business_api/tools/chat 与前端 business 测试覆盖日期金额、缺槽/重置、过期取消、重复及并发确认、时段竞争、身份隔离、审计失败回滚、响应丢失和刷新恢复。真实 MySQL 与浏览器验证属于有日期的历史记录，不能从当前静态文档推定运行环境已升级，见 [验证记录](../implementation.md)。

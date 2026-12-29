@@ -1,31 +1,49 @@
-# 前端工作台设计
+# Vue 工作台与恢复规则
 
-2026-12-21 MCP/学术增量已实现、默认关闭：论文来源卡、五意图路由v2及metadata v5三形态解析已接入；保留四answer_mode，学术经auto进入。显示实际版本/作者/日期/短摘录和摘要依据，断流后只GET恢复。59项前端测试与生产构建通过，浏览器端到端未验。 见 [实施记录](../implementation-mcp.md)、[MCP设计](mcp-tools.md) 和 [学术设计](academic-agent.md)。下文原阶段范围保持历史含义。
+Vue3 + TypeScript + Pinia + Element Plus。唯一工作台路由 /workbench，预约、账单、知识库是页内分区，不是独立 URL。会话 ID 同步到 ?conversation= 并用 localStorage 恢复。入口 WorkbenchView.vue，聊天状态 stores/chat.ts，协议 services/api.ts；业务/知识/记忆/论文客户端分模块封装。
 
-2026-12-21统一检索活动operation=retrieve已接入，显示“检索记忆”；兼容query_history的“查询对话记录”和read_source的“查看历史原文”。解码拒绝关键词/时间等过滤条件、原文、来源ID、评分、游标等额外字段。流式事件、历史与运行快照共用投影并按activity_id去重，恢复仅GET，不重放检索。Agent主动生成工具参数，无新增确认弹窗；用户仍可从长期记忆详情进入本人来源会话。见 [统一检索契约](unified-memory-retrieval.md)。
+## 聊天和自动入口
 
-2026-12-17 三级记忆界面已实现：折叠MemoryPanel支持列表、详情、来源对话、偏好更正、删除和API错误。自动偏好无确认弹窗，允许为空；memory_status与memory_activity恢复安全活动，默认不展开正文。删除长期记录不等于删除聊天历史。见 [技术方案](three-level-memory.md#9-管理-api活动与前端) 和 [实施记录](../implementation-three-level-memory.md)。
+页面只提供统一输入，不显示四模式下拉，固定 answer_mode=auto。发送前创建会话，逻辑发送生成 client_request_id；不先调用独立 intent/route。accepted 替换临时消息 ID 并绑定 run，routing_result 展示能力，agent_start 展示执行，message_delta 追加正文；只有 done 表示已持久化完成。
 
-2026-12-17 M2a已实现、默认关闭：Planner分批规划/复评/合并与有界重规划、子Agent统一结构化ReAct、可信结果/证据和跨批绑定；新增metadata v4、批次/步骤SSE与0006审计。旧显式/单目标与M1继续兼容。实际模块、接口投影、验证与限制见 [设计](planner-react-orchestration.md) 和 [实施记录](../implementation-planner-react.md)。代码默认关闭不等于本机未启用：本机数据库已于2026-12-18升级至0007，用户当前配置已开启M2a并反馈简单试用可用；默认值、磁盘配置与验收范围见 [交接](../HANDOFF.md)。三级记忆已实现、默认关闭；源码和本机库均0007，见 [实施记录](../implementation-three-level-memory.md)。
+前端不提供 Agent/工具权限编辑。后端兼容 chat/knowledge/tools，不表示页面还可选择旧模式。意图澄清、缺槽位和等待确认是正常状态；任务失败保留安全原因，不能显示已完成。M1 任务按 ordinal，M2a 按批次/步骤恢复；状态卡不会将两个子文本交错到父正文。
 
-2026-12-16 多 Agent M1 已实现：一次 auto 请求，按规划/任务 SSE 与 metadata v3 展示任务状态、部分成功及安全错误，按 task_id 分组来源和工具。子文本完整校验后发布任务结果，父正文按计划顺序汇总；刷新/断流通过 GET 恢复，不重发 POST。真实预览经授权 API 恢复并分别确认。组件编译渲染与状态/确认交互测试通过，本轮未运行浏览器端到端。见 [技术设计](multi-agent-orchestration.md) 与 [实施记录](../implementation-multi-agent.md)。
+## Markdown 与来源
 
-2026-12-16 已实现增量：新增可选“自动”模式，初始仍 chat。支持 routing_result/agent_start，区分旧 KnowledgeMetadata 和 auto metadata v2，恢复能力/执行状态、嵌套来源与预览引用；M1 开关关闭时 auto 多意图显示拆分提示，状态未执行。业务 Agent 产生的预览仍从当前会话授权 API 读取并独立确认，聊天失败后也可恢复已保存预览。详细时序、事件校验与验收见 [专业 Agent 与自动聊天设计](specialist-agents-and-auto-chat.md)，实现顺序见 [计划](../superpowers/plans/2026-12-16-specialist-agents-auto.md)。实现与测试见 [实施记录](../implementation-specialist-agents-auto.md)；本轮未重新运行浏览器验收。
+助手正文（含流式残片）统一通过 utils/markdown.ts 的 markdown-it，支持段落、换行、标题、列表、引用、表格、行内及围栏代码。用户消息纯文本。html=false，链接 validateLink 只允许 http/https，新窗口带 noopener noreferrer nofollow；原始 HTML 被转义，危险协议不成为可点击链接。打字光标独立于正文渲染。
 
-2026-12-15 请求失败处理：JSON API 的空响应、截断 JSON 或无效响应结构统一转为 ApiError，不向页面暴露浏览器解析异常或原始响应正文。非成功 HTTP 响应缺少合法 JSON 错误时显示服务不可用提示；成功 HTTP 响应缺少 data/error 结构时报告响应无效，不当作空数据成功。合法后端错误继续保留 code/message/details。聊天和业务共用此处理，不自动重放 POST。
+KnowledgeSources 按需 GET chunk 正文，以来源标题、行/物理页、版本和短摘录显示。retrieval_result 的候选不等于最终引用，done/metadata 中 cited_source_ids 才标记实际引用；[S1] 等正文标签当前仍为文本，来源卡片提供回查。历史版本可读时提示旧版，停用/不存在显示 API 错误，不换成新版本正文。
 
-2026-12-15 阶段 5：导航“我的预约”“账单中心”接入 BusinessPanel 表单/查询/预览/确认/取消/结果列表。校园服务聊天结束或恢复后读取当前会话预览，展示完整场馆/日期/时段或账单类型/金额/截止日期，确认只发送 preview_id/confirmed/idempotency_key。重复点击合并在途请求，主动重试复用同一预览 key；刷新只 GET。前端校验预览字段、显示 API 错误，切换会话清除旧卡片并拒绝迟到结果。业务表单可独立于模型使用。确认卡片替代早期弹窗设计。
+AcademicSources 展示 arXiv 标题/作者/日期/版本/链接/摘录和“依据摘要”。academic_result 与 metadata v5 严格校验，完整摘要/查询词不进入工具状态。M1 来源包含 task_id，M2a 使用证据 ID，避免不同任务 S1/P1 混用。
 
-2026-12-15 阶段 4：增加“校园服务”模式和模拟查询说明，支持场馆/空闲时间/本人账单。ToolCalls 显示名称、运行/成功/失败/拦截/中断、耗时和安全错误文本；不展示完整参数或私人结果正文。Pinia 按 tool_call_id 关联开始与结果，拒绝状态不合法或无对应调用的结果。历史和快照从 tool_calls 恢复，不重发查询或生成请求。
+## 知识库分区
 
-2026-12-15 3C：校验 retrieval_result 可选 needs_clarification 布尔值及固定 degraded_steps 枚举；非空降级列表保存到消息 metadata，历史/快照恢复。澄清以正常助手追问显示；不展示原始改写问题、模型分数或内部耗时。
+支持 .md/.txt/.pdf，上传 file/source_key/title/可选 source_url。source_key 空白时从文件名生成合法 ASCII；纯中文回退稳定 document-<hash>。标题和来源校验错误保留服务端安全信息，不显示路径/密钥。页面明确只有已发布活动 ready 版本可检索。
 
-2026-12-08：RAG 3A 增加“普通对话 / 校园资料”选择，发送时固定本轮模式。`retrieval_result` 展示候选证据，done 后以 cited_source_ids 标记实际引用；历史与运行快照恢复消息 metadata。来源卡片按需读取片段正文并显示错误，正文纯文本渲染，来源链接仅允许无凭据的 http/https。流未完成的来源显示待确认，停止或切换会话继续使用既有恢复规则。
+每次新上传生成 UUID Idempotency-Key。重复点击复用在途 key；网络异常先查同 key 导入状态，不自动重发 POST。成功后清表单/key并刷新列表；failed/状态未知保留上下文供查询。要在同 source_key 用新版流水线重新导入，先核定旧请求终止，再新建请求，不能复用成功收据的 key。
 
-Vue 3 工作台包含会话列表、聊天区、工具状态卡片、来源引用、业务确认卡片及预约/账单区域。当前只有 /workbench 工作台路由，预约/账单是同一页面内的 BusinessPanel 分区，没有独立 URL；会话 ID 同步到 ?conversation= 并以 localStorage 恢复。Pinia 保存会话与业务状态，API 客户端统一处理 SSE、错误和演示用户上下文。2026-12-16 已实现独立意图路由 API，当前页面不调用该接口；工作台可选择 auto，由聊天服务内部分类，单目标执行专业Agent，多目标按开关进入M1/M2a或拆分，前端不预先调用独立路由接口。
+本地/MCP 统一入口；MCP 开启由后端代理上传给 Knowledge Server，用户不需切换模式。服务未启动、元数据、类型、大小、解析、Embedding 等错误应显示具体安全消息。当前没有 Word/HTML 上传、私人文档 ACL、删除/停用按钮或后台任务进度百分比。
 
-历史状态（2026-12-08）：当时只有会话列表、聊天区、模式选择和来源引用。工具状态卡片及业务页面已在阶段 4/5 补齐，以本文最新增量为准。
+## 业务卡片与长期记忆
 
-聊天区按 SSE 事件增量更新；预约/账单 preview 以可核对卡片展示，只有用户点击确认才调用 confirm。聊天前创建会话并保存 conversation_id，每次发送携带 client_request_id。accepted 绑定后端消息与运行 ID，done 表示回答已持久化；断线后查询运行快照与历史，不自动重新发送生成请求。具体事件与恢复规则以 [聊天与记忆设计](chat-and-memory.md) 为准。
+BusinessPanel 支持场馆可用性、本人预约/账单、完整预览/确认/取消。预览通过有权限 API 读取；确认只发 preview_id/confirmed/idempotency_key。合并重复点击，切换会话用世代标记隔离迟到响应，刷新不自动确认。聊天失败但已保存预览仍可恢复，错误提示不能一律要求核对业务预览。
 
-2026-12-21画像增量：面板显示每五次摘要自动总结偏好，开放类别显示其key并可编辑/删除；安全活动profile显示“整理用户画像”。空画像可正常完成，不弹提取确认，详见 [画像设计](profile-memory-cadence.md)。
+MemoryPanel 默认折叠，按当前 conversation_id 加载该会话情景与全局偏好；无会话时只请求偏好。可看详情/来源会话、更正偏好、删除，切会话重置分页和详情。自动学习不弹确认框；删除长期记录不删除聊天原文。开放偏好类别显示 key；每五批情景提取画像。
+
+memory_status 与 memory_activity 只展示 activity_id/consumer/status/operation/数量/耗时/错误。retrieve=检索记忆，read_source=查看历史原文，profile=整理用户画像；拒绝查询条件、正文、来源ID、评分、游标等额外载荷。工具状态同样不广播参数/私人结果。
+
+## SSE、JSON 与断线
+
+fetch/ReadableStream 解析 POST SSE，支持分块 UTF-8、LF/CRLF、注释心跳和多行 data。事件名=JSON type，固定运行/会话字段和递增 event_seq。拒绝未知版本、错误状态转换、目标/意图不匹配、重复或缺失终态；不会把非法 payload 默认为成功。
+
+元数据按 null、knowledge v1、auto v2、M1 v3、M2a v4、统一包装 v5 分支解码；v5 根据 execution_kind=single/independent_parallel/planner_loop 解析 state。关闭开关后仍能读新历史。tool_calls/memory_activity 从审计投影恢复，不靠浏览器缓存伪造执行记录。
+
+没有 error/done 的 EOF 是异常。断线/刷新/停止后 GET 历史与 run 快照；必要时从 pending/streaming 消息找到 run_id，2秒轮询、最多360秒。超时待确认不等于失败或服务端取消，不自动重新 POST。新发送的主动重试才生成新 client_request_id。
+
+AbortController 中断当前连接，后端尽力保存部分文本及 interrupted；已显示字符不保证全部落盘。新建/切换会话先中止旧流，run_id/世代标记防止迟到事件污染当前页面。恢复中的异步业务查询采用同样隔离。
+
+JSON API 将空/截断/无效 envelope 转为 ApiError。非成功无合法错误时显示服务不可用，成功无 data/error 结构时报响应无效；不把空数据当成功，不暴露原始服务器正文。合法 code/message/details 保留供恢复与提示。
+
+## 验证和限制
+
+tests/auto、component-render、business、knowledge-upload、markdown、memory、mcp/academic 相关测试验证关键组件渲染、SSE/store 状态、链接安全、权限错误展示、重复提交及会话切换。npm test 为 Node 测试，npm run build 先 vue-tsc 再 Vite，不等于真实浏览器端到端。已有 >500kB bundle 提示；未实施本轮打包优化或移动端专项验收。

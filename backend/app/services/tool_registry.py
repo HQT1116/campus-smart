@@ -6,11 +6,12 @@ from app.core.errors import AppError
 from app.schemas.tools import StrictModel, EmptyArguments, AvailabilityArguments, VenueResult, AvailabilityResult, BillResult, ReservationResult
 from app.schemas.business import ReservationSlots, BillSlots, BusinessPreviewResult, ClarificationResult
 from app.schemas.mcp import RuntimeBills, RuntimeReservations, KnowledgeSearchArgs, KnowledgeSearchResult
+from app.schemas.knowledge_reading import KnowledgeReadArgs, KnowledgeReadResult
 from app.schemas.papers import PaperSearchArgs, PaperGetArgs, PaperSearchResult, PaperGetResult
 
 TOOL_DOMAINS = dict(list_venues='venue', check_availability='venue', list_reservations='venue',
     preview_reservation='venue', list_bills='billing', preview_bill='billing',
-    knowledge_search='knowledge', search_papers='academic', get_paper='academic')
+    knowledge_search='knowledge', knowledge_read='knowledge', search_papers='academic', get_paper='academic')
 
 
 @dataclass(frozen=True)
@@ -57,6 +58,7 @@ contracts = {name: ToolContract(TOOL_DOMAINS[name], name, args, output, runtime,
         ('preview_bill', BillSlots, BusinessPreviewResult | ClarificationResult, None, 'preview'),
     ]}
 contracts['knowledge_search'] = ToolContract('knowledge', 'knowledge_search', KnowledgeSearchArgs, KnowledgeSearchResult, max_bytes=32768)
+contracts['knowledge_read'] = ToolContract('knowledge', 'knowledge_read', KnowledgeReadArgs, KnowledgeReadResult, max_bytes=32768)
 contracts['search_papers'] = ToolContract('academic', 'search_papers', PaperSearchArgs, PaperSearchResult)
 contracts['get_paper'] = ToolContract('academic', 'get_paper', PaperGetArgs, PaperGetResult)
 

@@ -14,6 +14,7 @@ from app.schemas.knowledge import KnowledgeSource
 from app.schemas.tools import RuntimeToolContext, ToolRequest
 from app.schemas.business import ReservationFields, BillFields
 from app.services.agent_results import BindingRegistry, OutputFactory, EvidenceRegistry, canonical, fail
+from app.services.tool_recovery import safe_error, recoverability, retry_read
 
 
 class ReActRuntime:
@@ -116,7 +117,8 @@ class ReActRuntime:
                         gateway_options['gateway_context'] = GatewayCallContext(tool_context, context.context.deadline,
                             budget=context.budget, agent_id=assignment.agent_id, purpose=assignment.purpose)
                     result=await self.tools.execute(tool_context,ToolRequest(id=str(uuid4()),name=action.name,arguments=action.arguments),
-                        tool_emit,policy=ToolPolicy(allowed_tools=allowed,system_prompt='只执行已分配的领域任务。'), **gateway_options)
+                        tool_emit,policy=ToolPolicy(allowed_tools=allowed,system_prompt='只执行已分配的领域任务。'),
+                        read_reserved=not through_gateway, **gateway_options)
                     if not tool_ids: fail('TOOL_AUDIT_UNAVAILABLE')
                     if not through_gateway and not action.name.startswith('preview_'): await context.budget.finish_read(read_key,True)
                     if result.get('status')=='pending_confirmation':
@@ -145,7 +147,17 @@ class ReActRuntime:
                         await context.budget.reserve_read(read_key)
                         await context.budget.reserve_action()
                     retrievals+=1
-                    result=await self.rag.retrieve(action.query,history=[{'role':r[0],'content':r[1]} for r in context.prepared.rows], **remote_options)
+                    async def retrieve_operation():
+                        return await self.rag.retrieve(action.query,history=[{'role':r[0],'content':r[1]} for r in context.prepared.rows], **remote_options)
+                    if remote_options:
+                        result=await retrieve_operation()
+                    else:
+                        async def reserve_physical_retry():
+                            await context.budget.reserve_read(read_key)
+
+                        result,_=await retry_read(retrieve_operation,deadline=context.context.deadline,
+                            max_attempts=self.settings.tool_retry_max_attempts,backoff_seconds=self.settings.tool_retry_backoff_seconds,
+                            before_retry=reserve_physical_retry)
                     if not remote_options: await context.budget.finish_read(read_key,True)
                     refs=[]
                     sources=[]
@@ -163,7 +175,7 @@ class ReActRuntime:
                         data=dict(evidence_refs=old_refs,insufficient_evidence=not old_refs)))]
                     observation=ActionObservation(action_id=identity,step_no=step_no,kind='retrieve',name=name,status='succeeded',
                         output_refs=[OutputRef(task_id=assignment.task_id,output_id='o1')],evidence_refs=refs,
-                        data=RetrievalObservationData(query=action.query,insufficient_evidence=not refs,
+                        data=RetrievalObservationData(query=action.query,insufficient_evidence=not refs,reading_scope=result.get('reading_scope',''),
                             sources=sources,evidence_refs=refs,content=content,degraded_steps=result.get('degraded_steps',[])))
                     await emit('task_retrieval_result',dict(task_id=assignment.task_id,round_no=assignment.round_no,
                         step_no=step_no,evidence=[self.evidence.resolve(e).model_dump() for e in refs]))
@@ -172,14 +184,24 @@ class ReActRuntime:
                 raise
             except AppError as error:
                 status,code='failed',error.code
-                if error.code in ('TOOL_TIMEOUT','TOOL_DEPENDENCY_ERROR','RAG_TIMEOUT') and action.kind!='finish':
+                if action.kind!='finish' and recoverability(error.code, write=name.startswith('preview_')) in ('retryable_read','invalid_input','non_retryable'):
                     observation=ActionObservation(action_id=identity,step_no=step_no,kind=action.kind,name=name,status='failed',
-                        error=ObservationError(code=error.code,safe_message=error.message,recoverability='retryable_read'
-                            if not name.startswith('preview_') else 'non_retryable'))
+                        error=ObservationError(code=error.code,safe_message=error.message,
+                            recoverability=recoverability(error.code, write=name.startswith('preview_'))))
                 else: raise
-            except Exception:
-                status,code='failed','AGENT_ACTION_INVALID'
-                raise
+            except Exception as exc:
+                if action.kind!='finish':
+                    error = exc if isinstance(exc,AppError) else AppError('TOOL_DEPENDENCY_ERROR','工具依赖暂时不可用。',503)
+                    status,code='failed',error.code
+                    if recoverability(error.code, write=name.startswith('preview_')) in ('retryable_read','invalid_input','non_retryable'):
+                        observation=ActionObservation(action_id=identity,step_no=step_no,kind=action.kind,name=name,status='failed',
+                            error=ObservationError(code=error.code,safe_message=error.message,
+                                recoverability=recoverability(error.code, write=name.startswith('preview_'))))
+                    else:
+                        raise error
+                else:
+                    status,code='failed','AGENT_ACTION_INVALID'
+                    raise
             finally:
                 async def settle():
                     async with asyncio.timeout(5):

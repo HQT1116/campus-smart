@@ -99,7 +99,7 @@ async def test_only_completed_turns_and_owned_summary_are_sent_as_untrusted_data
     assert payload['history'] == [] and payload['summary'] == ''
 
 
-async def test_low_confidence_and_ambiguity_return_safe_clarification_but_model_failure_does_not(setup):
+async def test_low_confidence_and_model_failure_use_safe_fallbacks(setup):
     from app.core.errors import AppError
     client, classifier, _, cid = setup
     classifier.result = {'scores': {'general': .1, 'knowledge': .1, 'venue': .1, 'billing': .1}, 'needs_clarification': False}
@@ -109,8 +109,10 @@ async def test_low_confidence_and_ambiguity_return_safe_clarification_but_model_
     assert response.json()['data']['target_agents'] == []
     classifier.error = AppError('MODEL_CONNECTION_ERROR', '暂时无法连接模型服务。', 503)
     response = await route(client, cid)
-    assert response.status_code == 503 and response.json()['data'] is None
-    assert response.json()['error']['code'] == 'MODEL_CONNECTION_ERROR'
+    assert response.status_code == 200
+    payload = response.json()['data']
+    assert payload['source'] == 'fusion' and payload['route_type'] == 'multi_agent'
+    assert payload['intents'] == ['venue', 'billing']
 
 
 async def test_disabled_missing_model_and_production_identity_remain_explicit(setup):
@@ -123,7 +125,9 @@ async def test_disabled_missing_model_and_production_identity_remain_explicit(se
     response = await route(client, cid, '你好')
     assert response.status_code == 200 and response.json()['data']['source'] == 'prefilter'
     response = await route(client, cid)
-    assert response.status_code == 503 and response.json()['error']['code'] == 'LLM_NOT_CONFIGURED'
+    assert response.status_code == 200
+    assert response.json()['data']['source'] == 'fusion'
+    assert response.json()['data']['route_type'] == 'multi_agent'
     app.state.settings.app_env = 'production'
     response = await route(client, cid, '你好', headers={'X-Demo-User-Id': 'demo-user'})
     assert response.status_code == 401 and response.json()['error']['code'] == 'AUTH_REQUIRED'
@@ -148,13 +152,16 @@ async def test_http_uses_real_model_protocol_and_does_not_repeat_provider_reques
         await model.close()
 
 
-async def test_timeout_is_structured_and_does_not_write(setup):
+async def test_classifier_timeout_preserves_keyword_route_without_writing(setup):
     client, classifier, app, cid = setup
     async def wait(messages):
         await asyncio.Event().wait()
     classifier.classify_intent = wait
-    app.state.settings.intent_timeout_seconds = .02
+    app.state.settings.intent_timeout_seconds = .3
+    app.state.settings.intent_llm_timeout_seconds = .02
     before = await counts(app)
     response = await route(client, cid)
-    assert response.status_code == 503 and response.json()['error']['code'] == 'INTENT_TIMEOUT'
+    assert response.status_code == 200
+    assert response.json()['data']['source']=='fusion'
+    assert response.json()['data']['target_agents']==['venue_agent','billing_agent']
     assert await counts(app) == before

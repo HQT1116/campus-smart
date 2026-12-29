@@ -109,6 +109,30 @@ async def test_two_batches_real_tools_planner_merge_and_snapshot(loop_campus,bad
     assert before==(state['decide'],len(state['actions']))
 
 
+async def test_review_timeout_after_preview_returns_saved_results_without_tool_replay(loop_campus):
+    client,app,cid,state,question=loop_campus
+    planner=app.state.chat.planner_loop.planner
+    original=planner.model.decide_loop
+    attempts=[]
+    async def timeout_after_preview(request):
+        if any(task.report and task.report.preview_ids for task in request.state.tasks):
+            attempts.append(1)
+            raise TimeoutError()
+        return await original(request)
+    planner.model.decide_loop=timeout_after_preview
+    rows=events(await client.post('/api/v1/chat/stream',json=dict(conversation_id=cid,client_request_id=str(uuid4()),message=question,answer_mode='auto')))
+    assert rows[-1]['type']=='done',[row for row in rows if row['type']=='error']
+    final=rows[-1]['metadata']
+    assert final['termination']['error']['code']=='PLANNER_REVIEW_TIMEOUT'
+    assert final['final_answer']['composition_status']=='deterministic_fallback' and '复评' in final['final_answer']['content']
+    assert len(attempts)==2 and state['compose']==0 and len(final['final_answer']['preview_ids'])==1
+    snapshot=(await client.get('/api/v1/chat/runs/'+rows[0]['run_id'])).json()['data']
+    assert snapshot['assistant_message']['metadata']==final
+    assert len(snapshot['assistant_message']['tool_calls'])==3
+    assert len((await client.get('/api/v1/business/previews',params={'conversation_id':cid})).json()['data'])==1
+    assert (await client.get('/api/v1/reservations')).json()['data']==[]
+
+
 @pytest.mark.parametrize('failure',['fail_billing','fail_preview_answer'])
 async def test_partial_failure_keeps_successes_and_real_preview(loop_campus,failure):
     client,app,cid,state,question=loop_campus

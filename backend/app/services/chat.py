@@ -161,7 +161,11 @@ class ChatService:
                     metadata['routing'] = Summary.from_route(route).model_dump()
                     await self.repo.save_metadata(user, cid, rid, stored_metadata(metadata))
                     await queue.put(('routing_result', {'routing':metadata['routing']}))
-                    if route.route_type=='multi_agent' and self.settings.multi_agent_enabled:
+                    # A complete routing outage is explicitly handed to the
+                    # multi-agent orchestrator. The feature flag still gates
+                    # ordinary multi-intent requests, but must not turn a
+                    # three-branch failure into a misleading split prompt.
+                    if route.route_type=='multi_agent' and (self.settings.multi_agent_enabled or route.source == 'fallback'):
                         selected=self.planner_loop if self.settings.planner_loop_enabled else self.orchestrator
                         multi=selected.new_run()
                         source=multi.stream(context,route)
@@ -292,6 +296,11 @@ class ChatService:
                 code, message = "RESULT_PERSIST_FAILED", "回答保存状态待确认，请刷新查询运行状态。"
             elif isinstance(exc, AppError):
                 code, message = exc.code, exc.message
+                stage = ('问题识别' if code.startswith('INTENT_') else
+                    '任务规划或复评' if code.startswith('PLANNER_') else
+                    '资料检索或阅读' if code.startswith(('RAG_', 'KNOWLEDGE_', 'EMBEDDING_')) else
+                    '回答生成' if code.startswith('MODEL_') else '本轮处理')
+                message = stage + '失败：' + message
             elif isinstance(exc, TimeoutError) or "Timeout" in type(exc).__name__:
                 code, message = ('CHAT_TIMEOUT' if multi else 'MODEL_TIMEOUT'), "本轮处理超时，请查看已保存结果后重新发送。"
             else:

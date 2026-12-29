@@ -81,21 +81,27 @@ async def test_auto_two_turn_slots_preview_text_confirmation_and_http_confirm(bu
         await model.close()
 
 
-async def test_auto_knowledge_keeps_route_sources_and_citations(business):
+@pytest.mark.parametrize('question,label', [
+    ('学校预约规定', 'knowledge'),
+    ('我的知识库里面有说具体解决方案吗', 'general'),
+    ('根据上传的技术文档解释长期记忆优化方案', 'general'),
+])
+async def test_auto_knowledge_keeps_route_sources_and_citations(business, question, label):
     client,app,_ = business
     from test_auto_chat import Classifier
     from test_rag_chat import Model
     classifier, model, rag = Classifier(), Model(), Rag()
-    classifier.labels = ['knowledge']
+    classifier.labels = [label]
     app.state.settings.intent_enabled=True
     app.state.intent.classifier=classifier
     app.state.chat.model=app.state.memory.model=model
     app.state.chat.rag=rag
     app.state.chat.dispatcher=SingleAgentDispatcher(AgentRegistry([KnowledgeAgent(app.state.memory,rag,model,app.state.settings)]),app.state.repo)
     cid=(await client.post('/api/v1/conversations',json={})).json()['data']['conversation_id']
-    result=await client.post('/api/v1/chat/stream',json={'conversation_id':cid,'client_request_id':str(uuid4()),'message':'学校预约规定','answer_mode':'auto'})
+    result=await client.post('/api/v1/chat/stream',json={'conversation_id':cid,'client_request_id':str(uuid4()),'message':question,'answer_mode':'auto'})
     records=[json.loads(line[6:]) for line in result.text.splitlines() if line.startswith('data: ')]
     assert [r['type'] for r in records]==['accepted','routing_result','agent_start','retrieval_result','message_delta','done']
+    assert rag.calls == 1
     meta=(await client.get('/api/v1/chat/runs/'+records[0]['run_id'])).json()['data']['assistant_message']['metadata']
     assert meta['routing']['target_agents']==['knowledge_agent']
     assert meta['knowledge']['cited_source_ids']==['S1'] and meta['knowledge']['sources'][0]['chunk_id']==rag.items[0]['id']

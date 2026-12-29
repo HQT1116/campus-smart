@@ -11,6 +11,13 @@ from app.schemas.mcp import WireResult
 from app.services.tool_registry import contracts, approve_discovery
 
 SAFE_ERRORS = {
+    'KNOWLEDGE_NOT_FOUND': ('资料不存在或已停用。', 404),
+    'KNOWLEDGE_CHANGED': ('资料已更新，请重新检索。', 409),
+    'KNOWLEDGE_INDEX_INCONSISTENT': ('资料原文或索引核验失败。', 503),
+    'KNOWLEDGE_READ_LIMIT': ('文档超过本轮阅读容量。', 503),
+    'RAG_TIMEOUT': ('资料检索超时。', 503),
+    'EMBEDDING_TIMEOUT': ('向量服务超时。', 503),
+    'EMBEDDING_UNAVAILABLE': ('向量服务暂时不可用。', 503),
     'PAPER_NOT_FOUND': ('论文不存在。', 404),
     'PAPER_QUERY_INVALID': ('论文检索条件无效。', 400),
     'PAPER_RATE_LIMITED': ('论文请求超过上游限流期限。', 503),

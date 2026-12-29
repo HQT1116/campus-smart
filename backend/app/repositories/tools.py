@@ -18,7 +18,7 @@ MESSAGES = {'running': '正在处理模拟校园服务。', 'succeeded': '模拟
 def activity(row):
     cls = RuntimeToolActivity if row.step_no is not None else ToolActivity
     extra = {'step_no':row.step_no} if row.step_no is not None else {}
-    return cls(tool_call_id=row.id, tool_name='unregistered' if row.tool_name == 'knowledge_search' else row.tool_name, status=row.status,
+    return cls(tool_call_id=row.id, tool_name='unregistered' if row.tool_name in ('knowledge_search','knowledge_read') else row.tool_name, status=row.status,
                         elapsed_ms=row.elapsed_ms, error_code=row.error_code, message=MESSAGES[row.status],task_id=row.task_id,**extra).model_dump()
 
 
@@ -45,6 +45,11 @@ class ToolRepository:
                 step = await session.scalar(select(AgentStep).where(AgentStep.run_id == context.run_id,
                     AgentStep.user_id == context.user_id, AgentStep.task_id == context.task_id,
                     AgentStep.step_no == getattr(context, 'step_no', None), AgentStep.status == 'running', AgentStep.action_name == name))
+                if step is None and name == 'knowledge_read':
+                    step = await session.scalar(select(AgentStep).where(AgentStep.run_id == context.run_id,
+                        AgentStep.user_id == context.user_id, AgentStep.task_id == context.task_id,
+                        AgentStep.step_no == getattr(context, 'step_no', None), AgentStep.status == 'running',
+                        AgentStep.action_name == 'knowledge_search'))
                 valid = valid and step is not None
             else:
                 valid = metadata.get('schema_version') == 3 and any(t['task_id'] == context.task_id and t['status'] == 'running'
@@ -68,7 +73,7 @@ class ToolRepository:
                     step=await s.scalar(select(AgentStep).where(AgentStep.run_id==context.run_id,
                         AgentStep.user_id==context.user_id,AgentStep.task_id==context.task_id,
                         AgentStep.step_no==getattr(context,'step_no',None),AgentStep.status=='running'))
-                    valid=valid and step is not None and step.action_name==name
+                    valid=valid and step is not None and (step.action_name==name or (name=='knowledge_read' and step.action_name=='knowledge_search'))
                 else:
                     tasks=metadata.get('orchestration',{}).get('tasks',[])
                     valid=metadata.get('schema_version')==3 and any(t['task_id']==context.task_id and t['status']=='running' for t in tasks)
@@ -123,7 +128,7 @@ class ToolRepository:
         if not run_ids:
             return {}
         rows = (await session.scalars(select(ToolCall).where(ToolCall.user_id == user,
-            ToolCall.conversation_id == cid, ToolCall.run_id.in_(run_ids), ToolCall.tool_name != 'knowledge_search')
+            ToolCall.conversation_id == cid, ToolCall.run_id.in_(run_ids), ToolCall.tool_name.not_in(('knowledge_search','knowledge_read')))
             .order_by(ToolCall.created_at, ToolCall.id))).all()
         result = {}
         for row in rows:

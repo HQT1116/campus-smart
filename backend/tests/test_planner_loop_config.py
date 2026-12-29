@@ -16,3 +16,11 @@ def test_loop_is_default_off_and_requires_other_flags_and_timeout_lease():
     ('react_max_retrievals',3),('orchestration_max_tool_calls',17),('orchestration_max_llm_calls',41),('runtime_input_max_tokens',0)])
 def test_runtime_limits_cannot_exceed_hard_bounds(key,value):
     with pytest.raises(ValidationError): Settings(_env_file=None,**{key:value})
+
+
+def test_loop_budget_includes_one_shared_planning_retry():
+    flags=dict(planner_loop_enabled=True,intent_enabled=True,multi_agent_enabled=True,run_lease_seconds=330)
+    # Previous minimum was 272 seconds; one retry and up to .6s backoff
+    # raises the default minimum to 280.6 seconds.
+    with pytest.raises(ValidationError): Settings(_env_file=None,chat_total_timeout_seconds=280,**flags)
+    assert Settings(_env_file=None,chat_total_timeout_seconds=281,**flags).planner_review_timeout_seconds==8

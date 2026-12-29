@@ -79,6 +79,44 @@ async def test_knowledge_sources_persist_and_recover(setup):
     assert history[-1]['metadata'] == metadata
 
 
+async def test_real_chat_reads_section_before_answer_and_saves_expanded_sources(setup):
+    client,model,base,app,cid=setup
+    from test_knowledge_reading import chunk
+    from app.services.knowledge_reading import KnowledgeReadingService
+    base.items=[chunk(1,content='完整实施步骤')]
+    calls=[]
+    async def read(arguments):
+        calls.append(arguments)
+        return dict(document_id='d',version_id='v',knowledge_base_revision=3,
+            items=[chunk(0,content='方案背景'),chunk(1,content='完整实施步骤')],
+            total=2,next_offset=2,has_more=False,truncated=False)
+    base.read=read
+    # create_app already wraps the injected RAG for every knowledge consumer.
+    assert isinstance(app.state.chat.rag,KnowledgeReadingService)
+    result=records(await send(client,cid))
+    assert result[-1]['type']=='done' and calls[0]['mode']=='section'
+    assert any('完整实施步骤' in m['content'] for m in model.inputs[-1])
+    assert '阅读范围' in model.inputs[-1][0]['content']
+    snapshot=await app.state.repo.snapshot('demo-user',result[0]['run_id'])
+    assert len(snapshot['assistant_message']['metadata']['sources'])==2
+
+
+async def test_followup_search_resolves_saved_document_even_without_llm_rewrite(setup):
+    client,model,rag,app,cid=setup
+    assert not app.state.settings.rag_rewrite_enabled
+    await send(client,cid)
+    queries=[]
+    original=rag.retrieve
+    async def capture(query,**kwargs):
+        queries.append(query)
+        return await original(query,**kwargs)
+    rag.retrieve=capture
+    response=await client.post('/api/v1/chat/stream',json=dict(conversation_id=cid,
+        client_request_id=str(uuid4()),message='这个具体怎么实施？',answer_mode='knowledge'))
+    assert records(response)[-1]['type']=='done'
+    assert '体育馆规则' in queries[0] and '这个具体怎么实施' in queries[0]
+
+
 async def test_no_evidence_does_not_call_answer_model(setup):
     client,model,rag,app,cid=setup
     rag.items=[]
@@ -98,12 +136,13 @@ async def test_invalid_citations_fail_without_done(setup,answer):
     assert snapshot['status']=='failed' and snapshot['assistant_message']['metadata']['sources']
 
 
-async def test_dependency_failure_never_becomes_no_evidence(setup):
+async def test_dependency_failure_is_explained_after_bounded_attempts(setup):
     client,model,rag,app,cid=setup
     rag.error=AppError('EMBEDDING_TIMEOUT','向量服务超时',503)
     events=records(await send(client,cid))
-    assert events[-1]['code']=='EMBEDDING_TIMEOUT'
-    assert not model.inputs and not any(e['type']=='done' for e in events)
+    assert events[-1]['type']=='done' and events[-1]['answer_status']=='insufficient_evidence'
+    assert '向量服务超时' in ''.join(e.get('content','') for e in events)
+    assert rag.calls==3 and model.inputs==[]
 
 
 async def test_modes_are_in_idempotency_and_permission_checked_before_retrieval(setup):

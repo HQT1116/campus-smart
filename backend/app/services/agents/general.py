@@ -1,4 +1,5 @@
 from app.services.agents.answer import answer_events
+from app.services.model_recovery import resilient_stream
 
 
 class GeneralAgent:
@@ -13,7 +14,7 @@ class GeneralAgent:
         messages = await self.memory.build(context.user_id, context.conversation_id, context.message, context.run_id, **options)
         if hasattr(self.memory,'recall_messages'):
             messages=await self.memory.recall_messages(context,self.agent_id,messages,options.get('prepared'))
-        source = answer_events(self.model.stream(messages), self.agent_id, self.settings)
+        source = answer_events(resilient_stream(self.model, messages, self.settings, deadline=context.deadline), self.agent_id, self.settings)
         try:
             async for event in source:
                 yield event

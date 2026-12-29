@@ -7,6 +7,7 @@ from app.schemas.agent_runtime import TaskAssignment
 from app.schemas.planner_loop import (PlannerLoopDecision,GoalSnapshot,ValidatedDecision,FinalAnswerDraft,
     FinalAnswer,AnswerSection,CompositionRequest)
 from app.services.agent_results import BindingRegistry,GoalValidator,fail
+from app.services.planner_recovery import decide_with_recovery
 
 
 TITLES={'general':'通用问答','knowledge':'校园资料','venue':'场馆服务','billing':'账单服务'}
@@ -28,10 +29,8 @@ class PlannerLoopService:
 
     async def decide(self,request,evidence):
         try:
-            async with asyncio.timeout(self.settings.planner_review_timeout_seconds):
-                proposal=PlannerLoopDecision.model_validate(await self.model.decide_loop(request))
-        except TimeoutError:
-            raise AppError('PLANNER_REVIEW_TIMEOUT','任务规划或复评超时，请查看已保存结果。',503) from None
+            raw=await decide_with_recovery(self.model,request,self.settings)
+            proposal=PlannerLoopDecision.model_validate(raw.model_dump() if hasattr(raw,'model_dump') else raw)
         except (ValidationError,ValueError,TypeError): fail('PLANNER_DECISION_INVALID')
         state=request.state
         first=not any(g.spec for g in state.goals)
@@ -102,9 +101,10 @@ class PlannerLoopService:
             if proposal.reason_code not in reasons[proposal.decision]: fail('PLANNER_DECISION_INVALID')
         return ValidatedDecision(proposal=proposal,goals=goals,assignments=assignments)
 
-    async def compose(self,state,message,decision):
+    async def compose(self,state,message,decision,*,recovery_error=None):
         composition='model_generated'
         try:
+            if recovery_error: raise recovery_error
             observations=[]
             from app.services.run_budget import current_memory_context,current_prepared_memory
             context=current_memory_context.get();scoped=current_prepared_memory.get()
@@ -118,6 +118,7 @@ class PlannerLoopService:
             draft=self._fallback(state)
         previews=list(dict.fromkeys(p for t in state.tasks if t.report for p in t.report.preview_ids))
         notices=[]
+        if recovery_error: notices.append(recovery_error.message)
         for goal in state.goals:
             if goal.assessment.status!='satisfied': notices.append(TITLES[goal.intent]+'：'+STATUS_TEXT[goal.assessment.status])
         for task in state.tasks:

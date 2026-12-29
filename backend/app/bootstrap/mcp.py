@@ -72,6 +72,12 @@ def build_server(server_id, settings, *, redis=None):
                     from app.adapters.llm import OpenAIModel
                     model=own(OpenAIModel(settings))
                 rag.service=build_rag(settings,database,model,own=own)
+                from app.services.ingestion import IngestionService
+                from app.services.knowledge_upload import KnowledgeUploadService
+                app.state.knowledge_import = KnowledgeUploadService(
+                    IngestionService(rag.service.repository, rag.service.embedding, rag.service.vector, settings),
+                    rag.service.repository, settings,
+                )
             if rag and rag.reranker: await rag.reranker.start()
             async with original(application): yield
     app.router.lifespan_context = lifespan

@@ -30,7 +30,7 @@ class Model(BusinessModel):
         if not request.observations: return dict(kind='retrieve',query='预约规则')
         refs=request.observations[-1].evidence_refs
         return dict(kind='finish',proposed_outcome='answered' if refs else 'insufficient_evidence',
-            answer='每天可以预约一次。[E1]' if refs else '现有资料不足。',selected_output_ids=['o1'],
+            answer=f'每天可以预约一次。[{refs[0].upper()}]' if refs else '现有资料不足。',selected_output_ids=['o1'] if refs else [],
             claim_evidence=[dict(text='每天可以预约一次',evidence_refs=refs)] if refs else [],
             unresolved_items=[] if refs else [dict(code='evidence_gap',goal_id=request.assignment.goal_ids[0],message='资料不足')])
 
@@ -54,8 +54,10 @@ class Model(BusinessModel):
 
 
 @pytest.mark.parametrize('path',['explicit','single','m1','m2a'])
-@pytest.mark.parametrize('outcome',['matched','empty','failed'])
+@pytest.mark.parametrize('outcome',['matched','empty','failed','review_failed'])
 async def test_mcp_retrieval_sse_history_and_partial_failure(tmp_path,monkeypatch,path,outcome):
+    if outcome=='review_failed' and path!='m2a':
+        pytest.skip('review only applies to planner loop')
     from app.adapters.mcp_context import McpInvocationStore
     from app.adapters.mcp_client import McpClientAdapter
     from app.services.tool_gateway import ToolGateway
@@ -80,7 +82,17 @@ async def test_mcp_retrieval_sse_history_and_partial_failure(tmp_path,monkeypatc
     async def router(scope,receive,send): await servers[scope['server'][1]](scope,receive,send)
     def build(settings,audit): return ToolGateway(McpClientAdapter(settings,transport=httpx.ASGITransport(app=router)),store,audit,settings)
     monkeypatch.setattr('app.bootstrap.mcp.build_gateway',build)
-    model=Model();app=create_app(cfg,llm=model,intent_classifier=Classifier(),action_model=model,planner_model=model,planner_loop_model=model)
+    model=Model()
+    reviews=[]
+    if outcome=='review_failed':
+        original=model.decide_loop
+        async def failed_review(request):
+            if request.state.tasks:
+                reviews.append(1)
+                raise TimeoutError()
+            return await original(request)
+        model.decide_loop=failed_review
+    app=create_app(cfg,llm=model,intent_classifier=Classifier(),action_model=model,planner_model=model,planner_loop_model=model)
     async with app.state.database.engine.begin() as connection: await connection.run_sync(Base.metadata.create_all)
     rag=DomainRag()
     servers[8103]=create_server(cfg,store,app.state.tool_repo,rag)
@@ -92,18 +104,26 @@ async def test_mcp_retrieval_sse_history_and_partial_failure(tmp_path,monkeypatc
         cid=(await client.post('/api/v1/conversations',json={})).json()['data']['conversation_id']
         rows=events(await client.post('/api/v1/chat/stream',json=dict(conversation_id=cid,client_request_id=str(uuid4()),
             message=QUESTION+'，并查询预约规则' if multi else '查询预约规则',answer_mode='knowledge' if path=='explicit' else 'auto')))
-        assert len(rag.calls)==1,rows
-        if not multi and outcome=='failed': assert rows[-1]['type']=='error'
-        else: assert rows[-1]['type']=='done',[r for r in rows if r['type'] in ('error','task_error')]
+        expected_attempts=2 if outcome=='failed' else 1
+        assert len(rag.calls)==expected_attempts,rows
+        assert rows[-1]['type']=='done',[r for r in rows if r['type'] in ('error','task_error')]
+        if not multi and outcome=='failed':
+            assert '无法检索' in ''.join(r.get('content','') for r in rows if r['type']=='message_delta')
         snapshot=(await client.get('/api/v1/chat/runs/'+rows[0]['run_id'])).json()['data']
         history=(await client.get('/api/v1/conversations/'+cid+'/messages')).json()['data']['items']
         assert snapshot['assistant_message']['metadata']==history[-1]['metadata']
-        assert len(rag.calls)==1
+        assert len(rag.calls)==expected_attempts
         if multi:
             state=snapshot['assistant_message']['metadata']['state']
             assert len(state['final_answer']['preview_ids'] if path=='m2a' else state['preview_ids'])==1
             tasks=state['tasks'] if path=='m2a' else state['orchestration']['tasks']
-            assert len([t for t in tasks if t['status']=='failed'])==int(outcome=='failed')
+            knowledge_task=next(t for t in tasks if (t['assignment']['agent_id'] if path=='m2a' else t['agent_id'])=='knowledge_agent')
+            report=knowledge_task['report'] if path=='m2a' else knowledge_task
+            assert report['outcome' if path=='m2a' else 'answer_status']==('answered' if outcome in ('matched','review_failed') else 'insufficient_evidence')
+            if outcome=='review_failed':
+                assert len(reviews)==2 and state['termination']['error']['code']=='PLANNER_REVIEW_TIMEOUT'
+                assert '复评' in state['final_answer']['content'] and '每天可以预约一次' in state['final_answer']['content']
+                assert state['goals'][0]['assessment']['status']=='satisfied'
         if outcome=='empty': assert '每天可以预约一次' not in snapshot['assistant_message']['content']
         assert (await client.get('/api/v1/bills')).json()['data']==[]
         assert (await client.get('/api/v1/chat/runs/'+rows[0]['run_id'],headers={'X-Demo-User-Id':'other'})).status_code==404

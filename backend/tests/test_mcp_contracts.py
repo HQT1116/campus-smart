@@ -9,7 +9,7 @@ def test_registry_exposes_only_implemented_tools_and_preserves_domain_mapping():
         'list_venues': 'venue', 'check_availability': 'venue',
         'list_reservations': 'venue', 'preview_reservation': 'venue',
         'list_bills': 'billing', 'preview_bill': 'billing',
-        'knowledge_search': 'knowledge', 'search_papers': 'academic', 'get_paper': 'academic',
+        'knowledge_search': 'knowledge', 'knowledge_read': 'knowledge', 'search_papers': 'academic', 'get_paper': 'academic',
     }
     assert set(contracts) == set(TOOL_DOMAINS)
     assert contracts['preview_bill'].effects == 'preview'

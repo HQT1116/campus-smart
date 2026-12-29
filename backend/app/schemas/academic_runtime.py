@@ -74,10 +74,12 @@ AcademicActionAdapter = TypeAdapter(AcademicAction)
 class AcademicObservation(FrozenModel):
     step_no: int = Field(ge=1,le=3)
     name: Literal['search_papers','get_paper']
-    papers: list[PaperRecord] = Field(max_length=10)
-    source_ids: list[str] = Field(max_length=10)
-    coverage: str
-    cache_status: str
+    status: Literal['succeeded','failed'] = 'succeeded'
+    papers: list[PaperRecord] = Field(default_factory=list,max_length=10)
+    source_ids: list[str] = Field(default_factory=list,max_length=10)
+    coverage: str = ''
+    cache_status: str = ''
+    error: dict | None = None
 
 
 class AcademicHistoryMessage(FrozenModel):

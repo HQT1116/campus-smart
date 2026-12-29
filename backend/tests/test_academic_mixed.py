@@ -111,7 +111,7 @@ async def test_mixed_academic_business_protocol_audit_and_get_recovery(tmp_path,
         snapshot=(await client.get('/api/v1/chat/runs/'+rows[0]['run_id'])).json()['data']
         history=(await client.get('/api/v1/conversations/'+cid+'/messages')).json()['data']['items']
         assert snapshot['assistant_message']['metadata']==history[-1]['metadata']==metadata
-        assert len(upstream)==before==1
+        assert len(upstream)==before==(2 if upstream_failed else 1)
         audit=snapshot['assistant_message']['tool_calls']
         assert len(audit)==2 and {t['tool_name'] for t in audit}=={'preview_bill','search_papers'}
         assert all(t['status']!='running' and t['task_id'] for t in audit)

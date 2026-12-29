@@ -11,6 +11,7 @@ from app.schemas.planner_loop import (PlannerLoopMetadata,GoalSnapshot,GoalAsses
 from app.services.agent_results import EvidenceRegistry,BindingRegistry,TaskLedger,now_iso
 from app.services.run_budget import RunBudgetState,current_budget,worker_request
 from app.services.orchestration import FATAL_CODES
+from app.services.planner_recovery import RECOVERABLE,assess_committed_goals
 
 
 class PlannerLoopOrchestrator:
@@ -65,6 +66,7 @@ class PlannerLoopOrchestrator:
             prepared=await self.memory.prepare(context.user_id,context.conversation_id,context.run_id)
             drafts=await self.repo.runtime_drafts(context) if hasattr(self.repo,'runtime_drafts') else {}
             decision,reason='unable_to_complete','budget_exhausted'
+            recovery_error=None
             while True:
                 state=self.metadata
                 reserve=self.settings.planner_review_timeout_seconds+self.settings.planner_compose_timeout_seconds+self.settings.orchestration_finalize_reserve_seconds
@@ -79,7 +81,17 @@ class PlannerLoopOrchestrator:
                 if hasattr(self.memory,'recall'):
                     request=request.model_copy(update={'memory_observations':await self.memory.recall(context,'planner',prepared,
                         {'phase':'review','round':len(state.rounds)})})
-                validated=await self.planner.decide(request,registry)
+                try:
+                    validated=await self.planner.decide(request,registry)
+                except AppError as error:
+                    if error.code not in RECOVERABLE or not state.tasks: raise
+                    recovery_error=error
+                    self._goals(assess_committed_goals(state,registry))
+                    decision,reason='unable_to_complete','budget_exhausted'
+                    self._metadata['rounds'][-1].update(review_status='failed',validated_decision=decision,safe_reason_code=reason)
+                    await self._save(context,budget)
+                    yield self.event('planner_review',round_no=len(state.rounds),decision=decision,reason_code=reason,metadata=self._metadata)
+                    break
                 await self._validate_previews(context)
                 self._goals(validated.goals)
                 proposal=validated.proposal
@@ -197,14 +209,15 @@ class PlannerLoopOrchestrator:
             await self._save(context,budget)
             yield self.event('synthesis_start',metadata=self._metadata)
             await self._validate_previews(context)
-            answer=await self.planner.compose(self.metadata,context.message,decision)
+            answer=await self.planner.compose(self.metadata,context.message,decision,**({'recovery_error':recovery_error} if recovery_error else {}))
             goals=self.metadata.goals
             self._metadata['final_answer']=answer.model_dump()
             self._metadata['termination']=Termination(decision=decision,reason_code=reason,
                 resolved=all(g.assessment.status in ('satisfied','condition_not_met') for g in goals),
                 partial=any(g.assessment.status in ('satisfied','awaiting_confirmation') for g in goals) and
                     (any(g.assessment.status in ('unable_to_complete','needs_clarification') for g in goals) or
-                     any(t['status']=='failed' for t in self._metadata['tasks']))).model_dump()
+                     any(t['status']=='failed' for t in self._metadata['tasks'])),
+                error=dict(code=recovery_error.code,message=recovery_error.message) if recovery_error else None).model_dump()
             await self._save(context,budget)
             yield self.event('synthesis_result',composition_status=answer.composition_status,metadata=self._metadata)
             yield self.event('message_delta',content=answer.content)

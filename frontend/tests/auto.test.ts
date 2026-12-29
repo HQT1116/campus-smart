@@ -109,5 +109,6 @@ test('uncertain persistence error reads snapshot and retains auto failure withou
   }
   const chat=useChatStore();chat.answerMode='auto';await chat.sendMessage('text')
   assert.equal(posts,1);assert.equal(reads,1);assert.equal(chat.error,'已保存失败状态')
+  assert.equal(chat.messages[1].error_message,'已保存失败状态')
   assert.equal(chat.messages[1].metadata?.answer_mode,'auto')
 })

@@ -20,6 +20,7 @@ class RunBudgetState:
     def __init__(self,llm_limit,action_limit,deadline):
         self.llm_limit,self.action_limit,self.deadline=llm_limit,action_limit,deadline
         self.llm_calls=self.action_calls=0
+        self.planner_retries=0
         self.lock=asyncio.Lock()
         self.read_attempts={}
         self.successful_reads=set()

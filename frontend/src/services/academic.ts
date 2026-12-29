@@ -18,7 +18,7 @@ const modes={general_agent:'chat',knowledge_agent:'knowledge',venue_agent:'tools
 export function checkRoutingV2(value:unknown):asserts value is RoutingV2 {
   keys(value,['schema_version','route_type','intents','target_agents','reason_code','source','elapsed_ms','context_version'])
   const r=record(value)
-  if(r.schema_version!==2||!['single_agent','multi_agent','clarification'].includes(r.route_type)||!['prefilter','llm'].includes(r.source)
+  if(r.schema_version!==2||!['single_agent','multi_agent','clarification'].includes(r.route_type)||!['prefilter','llm','fusion','fallback'].includes(r.source)
     ||!Number.isInteger(r.elapsed_ms)||r.elapsed_ms<0||!Number.isInteger(r.context_version)||r.context_version<0
     ||!Array.isArray(r.intents)||r.intents.length>5||new Set(r.intents).size!==r.intents.length||!Array.isArray(r.target_agents)||r.target_agents.length!==r.intents.length
     ||r.intents.some((id:string,i:number)=>!['general','knowledge','venue','billing','academic'].includes(id)||r.target_agents[i]!==id+'_agent'))fail()

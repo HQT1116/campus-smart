@@ -1,4 +1,5 @@
 from time import monotonic
+from types import SimpleNamespace
 import pytest
 from app.core.errors import AppError
 from app.schemas.agent import AgentContext
@@ -108,3 +109,104 @@ async def test_last_decision_must_finish_without_retrieval():
     async def emit(*args): pytest.fail('No step or action starts after limit')
     with pytest.raises(AppError) as error: await runtime.run_task(task,context(),emit)
     assert error.value.code=='AGENT_STEP_LIMIT'
+
+
+async def test_retrieval_failure_is_returned_to_agent_as_structured_observation():
+    from app.core.config import Settings
+    class BrokenRag:
+        async def retrieve(self, query, **kwargs):
+            raise AppError('RAG_TIMEOUT', '资料检索超时。', 503)
+    model=Model([
+        dict(kind='retrieve',query='预约规则'),
+        dict(kind='finish',proposed_outcome='insufficient_evidence',answer='资料检索暂时失败。',selected_output_ids=[],
+             claim_evidence=[],unresolved_items=[dict(code='evidence_gap',goal_id='g1',message='资料服务暂时不可用。')]),
+    ])
+    runtime=ReActRuntime(model,None,BrokenRag(),Audit(),None,Settings(_env_file=None))
+    task=TaskAssignment(task_id='t1',ordinal=1,round_no=1,goal_ids=['g1'],agent_id='knowledge_agent',purpose='retrieve_evidence',
+                        search_query='预约规则',objective='检索规则',request_excerpt='预约规则')
+    async def emit(*args): pass
+    report=await runtime.run_task(task,context(),emit)
+    failed=model.requests[1].observations[0]
+    assert failed.status=='failed' and failed.error.code=='RAG_TIMEOUT'
+    assert failed.error.recoverability=='retryable_read'
+    assert report.outcome=='insufficient_evidence' and '暂时失败' in report.answer
+
+
+async def test_local_retrieval_retries_transient_failure_before_returning_observation():
+    from app.core.config import Settings
+    source=dict(source_id='S1',document_id='doc',version_id='version',version=1,chunk_id='chunk',title='预约规则',heading_path=[],
+        line_start=1,line_end=2,page_start=None,page_end=None,content_hash='a'*64,excerpt='摘要',source_url=None)
+    class FlakyRag:
+        def __init__(self): self.calls=0
+        async def retrieve(self,query,**kwargs):
+            self.calls+=1
+            if self.calls==1: raise AppError('RAG_TIMEOUT','资料检索超时。',503)
+            return dict(sources=[source],items=[dict(id='chunk',content='完整规则')],degraded_steps=[])
+    model=Model([dict(kind='retrieve',query='预约规则'),
+        dict(kind='finish',proposed_outcome='answered',answer='规则见[E1]',selected_output_ids=['o1'],
+             claim_evidence=[dict(text='规则',evidence_refs=['e1'])],unresolved_items=[])])
+    run_context=context()
+    rag=FlakyRag();runtime=ReActRuntime(model,None,rag,Audit(),None,Settings(_env_file=None,tool_retry_backoff_seconds=0))
+    task=TaskAssignment(task_id='t1',ordinal=1,round_no=1,goal_ids=['g1'],agent_id='knowledge_agent',purpose='retrieve_evidence',
+                        search_query='预约规则',objective='检索规则',request_excerpt='预约规则')
+    async def emit(*args): pass
+    report=await runtime.run_task(task,run_context,emit)
+    read_key='owner|c|retrieve|预约规则'
+    assert rag.calls==2 and report.outcome=='answered'
+    assert len(run_context.budget.read_attempts)==1 and next(iter(run_context.budget.read_attempts.values()))==2
+
+
+async def test_preview_validation_failure_returns_to_agent_without_replaying_write():
+    from app.core.config import Settings
+    from app.core.errors import AppError
+
+    class FailingTools:
+        gateway = None
+        calls = 0
+
+        async def execute(self, *args, **kwargs):
+            self.calls += 1
+            raise AppError('VALIDATION_ERROR', '业务参数无效。', 400)
+
+    model=Model([
+        dict(kind='tool',name='preview_bill',arguments={'bill_type':'utilities','amount':12.34,'due_date':'2099-12-31'}),
+        dict(kind='finish',proposed_outcome='needs_clarification',answer='账单参数需要调整。',selected_output_ids=[],
+             claim_evidence=[],unresolved_items=[dict(code='missing_input',goal_id='g1',missing_fields=['amount'],message='请重新确认账单参数。')]),
+    ])
+    tools=FailingTools()
+    runtime=ReActRuntime(model,tools,None,Audit(),None,Settings(_env_file=None,agent_enabled=True))
+    task=TaskAssignment(task_id='t1',ordinal=1,round_no=1,goal_ids=['g1'],agent_id='billing_agent',purpose='prepare_bill',
+                        resolved_inputs={'bill_type':'utilities','amount':12.34,'due_date':'2099-12-31'},objective='准备账单',request_excerpt='准备账单')
+    async def emit(*args): pass
+    report=await runtime.run_task(task,context(),emit)
+    failed=model.requests[1].observations[0]
+    assert tools.calls==1 and failed.error.code=='VALIDATION_ERROR'
+    assert failed.error.recoverability=='invalid_input' and report.outcome=='needs_clarification'
+
+
+async def test_preview_dependency_failure_returns_to_agent_without_replaying_write():
+    from app.core.config import Settings
+    from app.core.errors import AppError
+
+    class FailingTools:
+        gateway = None
+        calls = 0
+
+        async def execute(self, *args, **kwargs):
+            self.calls += 1
+            raise AppError('TOOL_DEPENDENCY_ERROR', '工具依赖暂时不可用。', 503)
+
+    model=Model([
+        dict(kind='tool',name='preview_bill',arguments={'bill_type':'utilities','amount':12.34,'due_date':'2099-12-31'}),
+        dict(kind='finish',proposed_outcome='needs_clarification',answer='预览服务暂时不可用。',selected_output_ids=[],
+             claim_evidence=[],unresolved_items=[dict(code='missing_input',goal_id='g1',missing_fields=['amount'],message='请稍后重试。')]),
+    ])
+    tools=FailingTools()
+    runtime=ReActRuntime(model,tools,None,Audit(),None,Settings(_env_file=None,agent_enabled=True))
+    task=TaskAssignment(task_id='t1',ordinal=1,round_no=1,goal_ids=['g1'],agent_id='billing_agent',purpose='prepare_bill',
+                        resolved_inputs={'bill_type':'utilities','amount':12.34,'due_date':'2099-12-31'},objective='准备账单',request_excerpt='准备账单')
+    async def emit(*args): pass
+    report=await runtime.run_task(task,context(),emit)
+    failed=model.requests[1].observations[0]
+    assert tools.calls==1 and failed.error.code=='TOOL_DEPENDENCY_ERROR'
+    assert failed.error.recoverability=='non_retryable' and report.outcome=='needs_clarification'

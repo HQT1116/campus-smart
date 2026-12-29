@@ -1,16 +1,8 @@
-# MCP 工具与四领域 Server 设计
+# MCP 网关、四领域 Server 与知识库管理代理
 
-日期：2026-12-21。状态：**四领域Server、应用内网关及学术增量已实现，默认关闭**。官方mcp==1.30.0在隔离Python环境验证；具体启动、测试与限制见 [实施记录](../implementation-mcp.md)。真实arXiv/模型语义、浏览器和Linux镜像未验。
+四领域与工具网关已实现，MCP_ENABLED 默认 false。平台内 ToolGateway 管准入、预算、审计，领域 Server 最终授权；使用官方 mcp==1.30.0 Streamable HTTP。静态注册表共十项工具：场馆4、账单2、知识2、论文2。私人记忆仍为平台内部能力。
 
-用户确认：按场馆、账单、知识库、论文检索拆为四个 MCP Server；平台保留一个应用内 ToolGateway；新增 academic_agent，首版只做论文检索、摘要阅读和基于摘要的对比。论文采用 arXiv 作为首个适配器。学术契约见 [学术 Agent](academic-agent.md)，执行入口见 [总计划](../superpowers/plans/2026-12-21-mcp-tools.md)。
-
-## 1. 目标、范围与取舍
-
-将现有服务通过真实 MCP 协议提供给平台 Agent，支持工具发现、严格调用和结构化结果，延续身份、资源权限、审计、预算、取消、预览与恢复。领域逻辑留在服务层，MCP 层负责协议与上下文转换。
-
-首批九项工具：场馆四项、账单两项、公共知识库一项、论文两项。私人 retrieve_memory/read_memory_source 继续为应用内能力；记忆质量/规模优化、PDF 全文下载解析、公开 MCP、动态工具准入、M2b 和真实支付不在本阶段。前端按钮确认继续调用现有 HTTP 业务工作流。
-
-方案比较：合并校园 Server 能少启动进程，但领域依赖和故障相互影响；每工具一进程增加运维成本；采用**每领域一个 Server、四个独立入口与进程**，仍在同一仓库共用基础设施和已有 MySQL/Redis。ToolGateway 是后端服务对象，不增加独立网关进程。
+源码启动、服务凭据、重启及容器边界见 [运行手册](../deployment.md)。代码入口 tool_registry/tool_gateway/mcp_client/mcp_context 和 mcp_servers/；学术结果另见 [学术契约](academic-agent.md)。
 
 ## 2. 拓扑与资源所有权
 
@@ -26,7 +18,8 @@ flowchart TD
     CM --> P[academic_server]
     V --> VS[场馆查询与预约预览服务]
     B --> BS[账单查询与账单预览服务]
-    K --> RAG[RagService 与公共索引]
+    K --> RAG[RagService、导入与公共索引]
+    API -->|受保护的管理上传| K
     P --> PS[论文服务与 arXiv 适配器]
     UI --> CONFIRM[原有 HTTP 明确确认]
     CONFIRM --> WF[BusinessWorkflowService]
@@ -37,12 +30,24 @@ flowchart TD
 | FastAPI | 聊天、路由、Planner、Agent、网关、HTTP 表单/确认 | 聊天模型、私人记忆、平台审计、Client 生命周期 |
 | venue_server | 场馆工具与预约预览 | 自己的轻量 SQL 连接池，复用场馆/工作流服务 |
 | billing_server | 账单工具与账单预览 | 自己的轻量 SQL 连接池，复用账单/工作流服务 |
-| knowledge_server | 公共资料检索 | 公共 Chroma、Embedding、BM25、重排实例及 RAG 仓储 |
+| knowledge_server | 公共资料导入、发布、检索和来源读取 | 公共 MySQL 知识表、Chroma、Embedding、BM25、重排实例及 RAG 仓储 |
 | academic_server | 论文检索与摘要 | 上游 HTTP 连接、论文缓存、共享上游限流 |
 
 四个 Server 不调用 create_app，不导入会在模块底部构造 FastAPI 的 main.py；各自用无副作用的工厂装配最少依赖。共用 MySQL 不表示可以任意跨域读写；领域方法和 SQL 归属检查继续限制访问。暂不拆数据库、不复制业务表、不引入全套 Compose 前置依赖。
 
-MCP 关闭时原进程内路径保持；启用后，所有公共在线检索均走 knowledge_server，包括显式 knowledge、单目标、M1 和 M2a。后端不得同时初始化同目录公共 Chroma/本地重排实例；公共 chunk 原文接口通过受控内部读取接口访问 knowledge_server，HTTP 路径和权限语义保持。私人 Chroma 仍由记忆模块管理，目录独立。维护 CLI 占用公共目录前停止 knowledge_server。
+MCP 关闭时原进程内路径保持；启用后，所有公共在线检索均走 knowledge_server，包括显式 knowledge、单目标、M1 和 M2a。后端不得同时初始化同目录公共 Chroma/本地重排实例；公共 chunk 原文接口通过受控内部读取接口访问 knowledge_server，HTTP 路径和权限语义保持。私人 Chroma 仍由记忆模块管理，目录独立。MCP 模式下工作台上传已经通过平台的受保护内部导入接口交给 knowledge_server；`KNOWLEDGE_UPLOAD_UNAVAILABLE` 只表示导入服务未启动或不可用。knowledge_server 是公共索引的唯一写入者和检索者，平台只做代理、鉴权和状态投影。
+
+### 2.1 知识库导入与检索的统一边界
+
+文档解析、切片、Embedding、SQL 版本发布和 Chroma 写入必须在 knowledge_server 内完成。平台 FastAPI 保留浏览器可访问的 `POST /api/v1/knowledge/documents/upload` 与 `GET /api/v1/knowledge/documents`，但 MCP 开启时不再直接访问公共知识库仓储或向量目录，而是通过受保护的内部管理 HTTP 接口转发：
+
+- `POST /api/v1/internal/knowledge/documents/import`：接收平台转发的 multipart 文件、`source_key`、`title`、可选 `source_url` 和 `Idempotency-Key`，复用 knowledge_server 内的 `IngestionService`，返回文档/版本状态。
+- `GET /api/v1/internal/knowledge/documents`：返回知识库 revision 和文档状态列表，供平台工作台投影。
+- 这些接口使用独立服务凭据、回环 Host/Origin 校验、请求大小限制和幂等导入键与元数据；它们不是 MCP `tools/list` 中的模型工具，不允许 Agent 调用，也不把文件内容编码进 JSON-RPC。
+- 平台先完成用户上下文、元数据、扩展名和大小校验，再将有界读取的文件bytes转发给 knowledge_server。服务端再次校验文件、幂等键和导入参数，并在自己的临时目录执行解析；日志只保留 request_id、导入 ID、状态、耗时和错误类型。
+- 导入是写操作，网络失败后不能无条件重放。相同 `Idempotency-Key` 必须查询并复用已提交状态；`source_key` 的内容哈希和 pipeline 指纹继续承担版本去重。
+- `staging/processing/indexing/failed/retired` 版本不得进入 `knowledge_search`；只有 `enabled + active + ready` 的版本在索引核验成功后发布，并递增 revision。发布后 knowledge_server 使基于revision的检索快照和BM25缓存更新，后续 `knowledge_search` 在同一服务内读取新 revision。
+- 本地 CLI 仍可用于离线重建，但不能和运行中的 knowledge_server 并发写同一公共索引；后续应改为调用同一导入服务或取得显式维护租约。
 
 ## 3. 网关、Client、Server 与服务层
 
@@ -69,18 +74,19 @@ MCP 关闭时原进程内路径保持；启用后，所有公共在线检索均�
 | billing | list_bills | 空参数 → 本人账单，按可信 projection_mode 保留旧/运行时投影 | 只读 |
 | billing | preview_bill | BillSlots → ClarificationResult 或 BusinessPreviewResult | 保存草稿/预览 |
 | knowledge | knowledge_search | KnowledgeSearchArgs → KnowledgeSearchResult | 只读，可能调用改写模型 |
+| knowledge | knowledge_read | KnowledgeReadArgs → KnowledgeReadResult | 只读，邻块/章节/文档/目录 |
 | academic | search_papers | PaperSearchArgs → PaperSearchResult | 只读外部访问 |
 | academic | get_paper | PaperGetArgs → PaperGetResult | 只读外部访问 |
 
 六项业务工具复用现有 Schema 和服务。运行时账单金额仍为整数 amount_cents、列表保留 complete；旧 tools 保留 amount 和列表语义，不能默默换金额单位。projection_mode=legacy_v1/runtime_v1 来自票据，模型不能指定。输入 extra=forbid，拒绝身份、URL、SQL、代码及未注册参数。
 
-KnowledgeSearchArgs 仅 query（1–1000字符）和可选 context_budget（1–现有 RAG 上限）；实际预算由网关收紧。KnowledgeSearchResult 包含 status、knowledge_base_revision、knowledge_base_id、sources、被选中的 items（含 content/位置/哈希）、degraded_steps、needs_clarification。每条 source 匹配实际交付 item；网关按完整模型预算选证据，不把仅有 ID 的结果当可读证据。不传整库、本机路径、凭据或无关候选。
+KnowledgeSearchArgs 包含 query（1–1000字符）、可选 document_id 和 context_budget（1–24000）；实际预算由网关收紧。KnowledgeSearchResult 包含 status、knowledge_base_revision、knowledge_base_id、sources、被选中的 items（含 content/位置/哈希）、degraded_steps、needs_clarification。每条 source 匹配实际交付 item；网关按完整模型预算选证据，不把仅有 ID 的结果当可读证据。不传整库、本机路径、凭据或无关候选。
 
 本地注册表保存 server_id、remote_name、input/output 类型、contract_version、effects=read/preview、超时与结果上限。连接时 initialize → tools/list，匹配本地清单并校验规范化 Schema；忽略描述/标题等非结构变化。关键字段缺失、类型/限制改变或同名歧义时停用对应工具；远端多出的工具不开放。模型只得到本地描述和过滤后的 Schema。
 
 tools/list 的服务权限与 tools/call 的执行权限分离。已校验发现结果缓存300秒，重连/版本变化重新校验；过期不绕过准入。日志/SSE不输出远端描述。
 
-九项ToolContract均已提供严格输入/输出类型，按本地能力与配置开放；远端新工具或不兼容Schema不能进入模型能力集合。
+十项 ToolContract均已提供严格输入/输出类型，按本地能力与配置开放；远端新工具或不兼容Schema不能进入模型能力集合。
 
 ## 5. 传输、内部身份与并发隔离
 
@@ -118,12 +124,12 @@ RunBudgetState 是唯一父run动作额度事实源。网关引入 GatewayCallCo
 | 学术 | 单调用20秒、每任务最多3工具动作；Agent60秒并受父期限约束 |
 | 连接 | 初始化/发现3秒，包含在本次调用期限内 |
 | 并发 | 每Server每后端最多2进行中调用；每Server进程入口最多8，排队计时、超额快速失败 |
-| 只读尝试 | M2a同一请求合计最多2次，第二次由模型显式请求，成功读不重放 |
+| 只读尝试 | M2a同一规范化请求合计最多2次，服务端临时故障可在 deadline 内指数退避；每次物理尝试都扣 ReadAttemptLedger，成功读不重放 |
 | 预览 | 父run每业务种类一次prepare，预占后不退款，无自动重试 |
 
-HTTP连接、写入及连接池等待分别受连接配置限制；响应读取由父运行/工具绝对期限约束，不能把3秒连接限制误用为工具响应读取限制。超时不会自动重放工具调用。
+HTTP连接、写入及连接池等待分别受连接配置限制；响应读取由父运行/工具绝对期限约束，不能把3秒连接限制误用为工具响应读取限制。读操作只在临时故障时自动退避；参数、权限、身份、审计、容量和写入错误不自动重放，但以结构化错误观测回到 Agent。
 
-只读键不含task/step，不得换任务绕过。旧显式/单目标工具循环保留不自动重试语义。取消时关闭调用并发送SDK支持的取消信号，Server合作终止；远程取消不代表已提交SQL回滚。网关审计结算受独立5秒期限保护，连续多次取消仍等待同一结算任务，不把取消传入SQL清理。预览提交则保留恢复，不继续后续动作。提交前检查票据期限/取消及SQL状态；响应丢失先读SQL工具关联，禁止重新prepare。
+只读键不含 task/step，不得换任务绕过。父预算覆盖所有聊天路径，同一请求最多两次物理执行，不仅 M2a。无父账本时临时读故障最多按配置尝试3次；有父账本时取更严格的2次限制；参数、权限、身份、容量和审计故障不自动重试。退避耗尽后将安全错误观测交回 Agent，允许改参或说明具体原因。取消时关闭调用并发送SDK支持的取消信号，Server合作终止；远程取消不代表已提交SQL回滚。网关审计结算受独立5秒期限保护，连续多次取消仍等待同一结算任务，不把取消传入SQL清理。预览提交则保留恢复，不继续后续动作。提交前检查票据期限/取消及SQL状态；响应丢失先读SQL工具关联，禁止重新prepare。
 
 论文上游统一使用Redis共享限流：最多1进行中请求，两次请求起始间隔至少3秒，所有实例使用同一上游限流命名空间；锁含租约/持有者校验。等待受deadline限制；Redis不可用时上游访问失败，不退化为每进程各限流。
 
@@ -156,7 +162,7 @@ HTTP连接、写入及连接池等待分别受连接配置限制；响应读取�
 
 跨进程预览传递准确tool_call_id到可信RuntimeToolContext的新内部子类型。工作流在保存预览的同一事务中锁审计行，验证owner/run/task/step/tool_name/running，写入preview_id/preview_committed；旧路径也适配显式关联，不能仅按step_no查找或响应后才关联。结算失败仍从SQL恢复，票据丢失不影响SQL权威状态。
 
-现有tool_calls/agent_steps字符串列与JSON足够记录本阶段，MCP本轮未新增表或迁移。如新增约束需迁移，先证明必要性、只新增Alembic、不改旧迁移。当前源码head0008_profile_memory，本机库仅历史核实0007；本轮不查询或迁移。
+现有tool_calls/agent_steps字符串列与JSON足够记录本阶段，MCP工具传输本身未新增表或迁移。如新增约束需迁移，先证明必要性、只新增Alembic、不改旧迁移。当前源码 head 为 0009_knowledge_import；运行库须单独核对。MCP 传输复用既有表，在线导入收据由 0009 提供。
 
 ## 9. 学术接入与版本兼容
 
@@ -188,22 +194,24 @@ MCP业务迁移保留metadata v1–v4和SSE字段，Server信息仅在安全审�
 
 已新增：schemas/mcp.py、schemas/papers.py、adapters/mcp_client.py、adapters/mcp_context.py、services/tool_gateway.py、services/tool_registry.py、mcp_servers/{common,venue,billing,knowledge,academic}.py、cli/mcp.py，以及无副作用的领域工厂。论文模块另见学术设计。
 
-## 11. 验收与证据边界
+## 知识补读与内部管理接口
 
-| 检查 | 必须结果 |
+knowledge_read 接受 anchor_chunk_id、mode=neighbors/section/document/outline、offset、limit=1..10、context_budget<=24000。锚点只允许启用的 ready 活动版本，同文档/版本返回经哈希校验的原文；结果含 items/outline/total/next_offset/has_more/truncated。章节和完整性见 [RAG](rag.md)。网关只对 knowledge_agent/retrieve_evidence 开放，不扩大 general 权限。
+
+内部管理 HTTP 与 JSON-RPC 分开，均受回环 Host/Origin 校验和 knowledge 域服务凭据保护：
+
+| 路径（前缀 /api/v1/internal/knowledge） | 权限/作用 |
 | --- | --- |
-| 真实协议发现/调用 | 四域工具集合准确，官方Client可解析结构化结果 |
-| 准入/参数 | 未知工具、confirm_*、身份参数和不兼容Schema拒绝 |
-| 身份/并发 | 错域/过期/重放票据失败，并发用户不串身份，私人资源隔离 |
-| 缓存 | 命中仍鉴权/计预算/审计，失败不缓存 |
-| 预算/失败 | 不重复扣动作，改写不脱离父模型预算，超时/取消可结算 |
-| 写入恢复 | 预览响应丢失不重复prepare，准确关联SQL；模型不能确认 |
-| RAG | 来源正文一致、历史不重检、chunk读取兼容、公共索引实例唯一 |
-| 学术 | 路由/单目标/规划/部分成功/引用/恢复，摘要不足不编造全文结论 |
-| 回归 | 后端全量、前端测试/构建及必要配置/迁移检查通过 |
+| POST /documents/import | multipart 文件和元数据，必须 UUID Idempotency-Key；不使用工具 invocation 票据 |
+| GET /documents | 状态投影，不返回正文/路径 |
+| GET /imports/{idempotency_key} | 恢复同一导入收据，不重写文件 |
+| GET /catalog | 活动版本标题/ID，供路由短缓存，不开放 Agent 管理权限 |
+| POST /chunks/read | 历史来源回查，必须 source_read 专用一次性票据 |
 
-真实SDK+隔离HTTP/MCP端+测试库+上游替身属于自动化证据；真实arXiv、模型语义、浏览器及并发验收分别记录。自动化、回环TCP和独立Redis验证见实施记录；真实上游/模型质量/浏览器/新镜像另列。
+平台先有界读取文件为 bytes，再 multipart 转发，并非端到端流式透传。默认20MiB、内部管理 timeout900秒，不会塞入65536字节 MCP 消息。Server 复用 KnowledgeUploadService/IngestionService，唯一拥有公共索引。相同 key 恢复相同载荷收据，不同载荷409。响应不明先 GET 同 key，不自动重发 POST；管理操作不注册为模型工具。
 
-## 12. 官方依据
+导入收据是公共库管理记录，未绑定用户级私人文档 ACL。上传限制需同时检查 RAG_UPLOAD_MAX_BYTES、MCP_KNOWLEDGE_IMPORT_MAX_BYTES 及 IngestionService 固定20MiB上限，单独调大代理值不能扩大实际能力。
 
-2026-12-21通过Context7查阅：[MCP工具](https://modelcontextprotocol.io/specification/2026-07-28/server/tools)、[授权安全](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/security-considerations)、[Python SDK](https://github.com/modelcontextprotocol/python-sdk)、[arXiv手册](https://info.arxiv.org/help/api/user-manual.html)、[arXiv限制](https://info.arxiv.org/help/api/tou.html)。SDK导入名及支持协议以选定发布版为准，不将main示例视为已有依赖。
+## 验证边界
+
+test_mcp_contracts、test_mcp_gateway、test_mcp_integration、test_mcp_knowledge_import、test_mcp_knowledge_lifecycle 覆盖两端契约、票据隔离/重复领取、新工具不授权、预览丢响应、历史来源、上传幂等及预算。Compose 未包含四 Server；源码协议回归不代表新增 Linux 镜像或公网部署已验收。

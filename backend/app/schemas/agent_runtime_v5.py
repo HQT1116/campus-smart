@@ -346,6 +346,7 @@ class ToolObservationData(RuntimeModel):
 class RetrievalObservationData(RuntimeModel):
     kind: Literal['retrieval_observation'] = 'retrieval_observation'
     query: str
+    reading_scope: str = Field(default='', max_length=500)
     insufficient_evidence: bool
     degraded_steps: list[str] = Field(default_factory=list,max_length=4)
     sources: list[KnowledgeSource] = Field(max_length=10)

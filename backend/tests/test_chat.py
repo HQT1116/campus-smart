@@ -64,6 +64,23 @@ async def test_chat_persists_and_builds_real_multiturn_context(setup):
     assert response.headers["x-request-id"] != "local-request"
 
 
+async def test_routing_history_keeps_recent_archived_messages_and_checks_owner(setup):
+    from sqlalchemy import update
+    from app.models.chat import Conversation
+    from app.core.errors import AppError
+    client,model,app=setup
+    cid=await conversation(client)
+    await send(client,cid,'根据上传文档解释方案')
+    async with app.state.database.session() as session,session.begin():
+        await session.execute(update(Conversation).where(Conversation.id==cid).values(
+            memory_policy='three_level_v1',working_archived_through_seq=2))
+    rows=await app.state.repo.routing_history('demo-user',cid,limit=8)
+    assert [r['role'] for r in rows]==['user','assistant']
+    assert rows[0]['content']=='根据上传文档解释方案'
+    with pytest.raises(AppError) as error: await app.state.repo.routing_history('other',cid)
+    assert error.value.status==404
+
+
 @pytest.mark.asyncio
 async def test_duplicate_and_conflicting_requests_do_not_generate_twice(setup):
     client, model, _ = setup
@@ -248,6 +265,7 @@ async def test_checkpoint_saves_while_model_waits_without_more_text(setup,monkey
     app.state.settings.checkpoint_interval_seconds=0.03
     clock=[0.0]
     monkeypatch.setattr("app.services.chat.monotonic",lambda:clock[0])
+    monkeypatch.setattr("app.services.model_recovery.monotonic",lambda:clock[0])
     saved=asyncio.Event()
     closed=asyncio.Event()
     real=app.state.repo.checkpoint

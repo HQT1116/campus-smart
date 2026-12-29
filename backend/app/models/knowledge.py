@@ -66,3 +66,26 @@ class KnowledgeChunk(Base):
     page_end: Mapped[int | None] = mapped_column(Integer, nullable=True)
     previous_chunk_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     next_chunk_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+
+
+class KnowledgeImport(Base):
+    """Idempotency and recovery state for a user initiated document import."""
+    __tablename__ = "knowledge_imports"
+    __table_args__ = (
+        UniqueConstraint("idempotency_key", name="uq_knowledge_import_idempotency"),
+        Index("ix_knowledge_import_status_created", "status", "created_at"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    idempotency_key: Mapped[str] = mapped_column(String(36))
+    request_fingerprint: Mapped[str] = mapped_column(String(64))
+    source_key: Mapped[str] = mapped_column(String(191))
+    title: Mapped[str] = mapped_column(String(200))
+    source_url: Mapped[str | None] = mapped_column(String(2000), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), default="accepted")
+    document_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    version_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    chunk_count: Mapped[int] = mapped_column(Integer, default=0)
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(TIME, default=utcnow)
+    completed_at: Mapped[datetime | None] = mapped_column(TIME, nullable=True)

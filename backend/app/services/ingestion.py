@@ -3,20 +3,18 @@ import asyncio
 import hashlib
 import json
 import logging
-import re
 from pathlib import Path
 from urllib.parse import urlsplit
-from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from app.core.errors import AppError
 from app.adapters.pdf import MinerUAdapter
+from app.services.document_chunking import CHUNKER_VERSION, chunk_pdf, chunk_text
 
 logger = logging.getLogger(__name__)
 MAX_FILE_BYTES = 20 * 1024 * 1024
 MAX_TEXT_CHARS = 2_000_000
-MAX_CHUNKS = 5000
 
 
 class ImportMetadata(BaseModel):
@@ -67,129 +65,6 @@ def read_document(path, root):
     return raw, text, resolved.suffix.lower()
 
 
-def chunk_text(text, markdown, target, maximum, overlap):
-    """Retain original line numbers and never overlap across headings."""
-    sections, headings, block, block_lines = [], [], [], []
-
-    def flush():
-        if block:
-            sections.append((list(headings), list(block), list(block_lines)))
-            block.clear()
-            block_lines.clear()
-
-    in_code = False
-    for number, original in enumerate(text.splitlines(), 1):
-        clean = "".join(c for c in original if c == "\t" or ord(c) >= 32).rstrip()
-        if markdown and clean.lstrip().startswith(chr(96) * 3):
-            in_code = not in_code
-        heading = re.match(r"^(#{1,6})\s+(.+?)\s*#*\s*$", clean) if markdown and not in_code else None
-        if heading:
-            flush()
-            headings[:] = headings[:len(heading[1]) - 1] + [heading[2]]
-        elif not clean.strip():
-            flush()
-        else:
-            block.append(clean)
-            block_lines.append(number)
-    flush()
-    # Markdown tables can touch prose without a blank line. Extract them before packing.
-    structured = []
-    for heading, lines, numbers in sections:
-        offset, plain_start = 0, 0
-        while offset + 1 < len(lines):
-            if markdown and "|" in lines[offset] and re.fullmatch(r"[\s|:\-]+", lines[offset + 1]):
-                if offset > plain_start:
-                    structured.append((heading, lines[plain_start:offset], numbers[plain_start:offset]))
-                end = offset + 2
-                while end < len(lines) and "|" in lines[end]:
-                    end += 1
-                structured.append((heading, lines[offset:end], numbers[offset:end]))
-                offset, plain_start = end, end
-            else:
-                offset += 1
-        if plain_start < len(lines):
-            structured.append((heading, lines[plain_start:], numbers[plain_start:]))
-    packed = []
-    for heading, lines, numbers in structured:
-        is_table = markdown and len(lines) >= 2 and "|" in lines[0] and re.fullmatch(r"[\s|:\-]+", lines[1])
-        previous_table = packed and len(packed[-1][1]) >= 2 and "|" in packed[-1][1][0] and re.fullmatch(r"[\s|:\-]+", packed[-1][1][1])
-        if packed and not is_table and not previous_table and packed[-1][0] == heading and len("\n".join(packed[-1][1] + [""] + lines)) <= target:
-            packed[-1][1].append("")
-            packed[-1][2].append(packed[-1][2][-1])
-            packed[-1][1].extend(lines)
-            packed[-1][2].extend(numbers)
-        else:
-            packed.append((heading, lines, numbers))
-    chunks = []
-
-    def append_chunk(content, heading, first_line, last_line):
-        chunks.append({"id": str(uuid4()), "chunk_index": len(chunks), "content": content,
-            "content_hash": sha256(content.encode()), "heading_path": heading,
-            "line_start": first_line, "line_end": last_line, "page_start": None, "page_end": None})
-
-    for heading, lines, numbers in packed:
-        if markdown and len(lines) >= 2 and "|" in lines[0] and re.fullmatch(r"[\s|:\-]+", lines[1]):
-            header, group = lines[:2], []
-            for index, line in enumerate(lines[2:], 2):
-                candidate = "\n".join(header + group + [line])
-                if len(candidate) > maximum and group:
-                    append_chunk("\n".join(header + group), heading, numbers[0], numbers[index - 1])
-                    group = []
-                    candidate = "\n".join(header + [line])
-                if len(candidate) > maximum:
-                    raise AppError("DOCUMENT_LIMIT_EXCEEDED", "表格单行超过切片上限，请调整资料。", 400)
-                group.append(line)
-            if group:
-                append_chunk("\n".join(header + group), heading, numbers[0], numbers[-1])
-            continue
-        content, positions = "\n".join(lines), []
-        for line, number in zip(lines, numbers):
-            positions.extend([number] * (len(line) + 1))
-        start = 0
-        while start < len(content):
-            end = min(start + maximum, len(content))
-            if end < len(content):
-                lower = start + min(target, maximum) // 2
-                boundary = max(content.rfind(mark, lower, end) for mark in ("\n", "。", "；", ";", ". "))
-                if boundary >= lower:
-                    end = boundary + 1
-            piece = content[start:end].strip()
-            if piece:
-                append_chunk(piece, heading, positions[start], positions[end - 1])
-            if end == len(content):
-                break
-            start = max(start + 1, end - overlap)
-    if not chunks:
-        raise AppError("DOCUMENT_EMPTY", "文件没有有效正文。", 400)
-    if len(chunks) > MAX_CHUNKS:
-        raise AppError("DOCUMENT_LIMIT_EXCEEDED", "资料片段数量超过限制。", 400)
-    for index, chunk in enumerate(chunks):
-        chunk["previous_chunk_id"] = chunks[index - 1]["id"] if index else None
-        chunk["next_chunk_id"] = chunks[index + 1]["id"] if index + 1 < len(chunks) else None
-    return chunks
-
-
-def chunk_pdf(document, target, maximum, overlap):
-    """Keep PDF page locations separate from generated text line offsets."""
-    chunks = []
-    for block in document.blocks:
-        if block.block_type == 'heading':
-            continue
-        pieces = chunk_text(block.text, block.block_type == 'table', target, maximum, overlap)
-        for piece in pieces:
-            piece.update(chunk_index=len(chunks), heading_path=block.heading_path,
-                line_start=None, line_end=None, page_start=block.page_start, page_end=block.page_end)
-            chunks.append(piece)
-            if len(chunks) > MAX_CHUNKS:
-                raise AppError('DOCUMENT_LIMIT_EXCEEDED', '资料片段数量超过限制。', 400)
-    if not chunks:
-        raise AppError('DOCUMENT_EMPTY', 'PDF 没有有效正文。', 400)
-    for index, chunk in enumerate(chunks):
-        chunk['previous_chunk_id'] = chunks[index - 1]['id'] if index else None
-        chunk['next_chunk_id'] = chunks[index + 1]['id'] if index + 1 < len(chunks) else None
-    return chunks
-
-
 class IngestionService:
     def __init__(self, repository, embedding, vector, settings, pdf_parser=None):
         self.repo, self.embedding, self.vector, self.settings = repository, embedding, vector, settings
@@ -201,12 +76,12 @@ class IngestionService:
         except ValidationError as exc:
             raise AppError("DOCUMENT_METADATA_INVALID", "资料标识、标题或来源网址无效。", 400) from exc
         raw, text, extension = read_document(path, self.settings.rag_import_root)
-        config = {"parser": "text-v1", "cleaner": "lines-v1", "chunker": "sections-v1",
+        config = {"parser": "text-v2", "cleaner": "lines-v2", "chunker": CHUNKER_VERSION,
             "target_chars": self.settings.rag_chunk_target_chars, "max_chars": self.settings.rag_chunk_max_chars,
             "overlap_chars": self.settings.rag_chunk_overlap_chars, "embedding_profile": self.settings.embedding_profile,
             "title": meta.title, "source_url": meta.source_url, "extension": extension}
         if extension == '.pdf':
-            config.update(self.pdf_parser.fingerprint, cleaner='pdf-blocks-v1', chunker='pdf-block-pages-v1')
+            config.update(self.pdf_parser.fingerprint, cleaner='pdf-blocks-v2', chunker=CHUNKER_VERSION)
         pipeline = sha256(json.dumps(config, sort_keys=True, ensure_ascii=False).encode())
         await self.repo.recover_expired()
         result = await self.repo.begin_import(meta.source_key, meta.title, meta.source_url, sha256(raw), pipeline, config)

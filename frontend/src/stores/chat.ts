@@ -13,6 +13,8 @@ export const useChatStore = defineStore('chat', () => {
   const messages = ref<ChatMessage[]>([])
   const loading = ref(false), historyLoading = ref(false), hasMore = ref(false)
   const error = ref<string>()
+  // Kept for legacy callers that still set an explicit mode. The workbench
+  // passes auto explicitly, so users never need to choose this value.
   const answerMode = ref<AnswerMode>('chat')
   const canSend = computed(() => !loading.value && !historyLoading.value)
   let generation = 0, controller: AbortController | undefined, before: number | null = null
@@ -40,7 +42,8 @@ export const useChatStore = defineStore('chat', () => {
       while (ticket === generation && Date.now() < deadline) {
         const snapshot = await getRun(runId)
         if (ticket !== generation || snapshot.conversation_id !== conversationId.value) return
-        upsert(snapshot.user_message); upsert(snapshot.assistant_message)
+        upsert(snapshot.user_message); upsert({...snapshot.assistant_message,
+          error_message:snapshot.error_message,error_code:snapshot.error_code})
         if (!['pending', 'running'].includes(snapshot.status)) {
           error.value = snapshot.status === 'completed' ? undefined : snapshot.error_message ?? '生成已中断，可重新发送问题。'
           return
@@ -77,11 +80,11 @@ export const useChatStore = defineStore('chat', () => {
     } catch (cause) { if (ticket === generation) error.value = cause instanceof Error ? cause.message : '读取历史失败' }
     finally { if (ticket === generation) historyLoading.value = false }
   }
-  async function sendMessage(content: string) {
+  async function sendMessage(content: string, modeOverride?: AnswerMode) {
     const text = content.trim()
     if (!text || !canSend.value) return
     const ticket = generation
-    const sendingMode = answerMode.value
+    const sendingMode = modeOverride ?? answerMode.value
     loading.value = true; error.value = undefined
     let runId: string | undefined, assistantId: string | undefined, userId: string | undefined, accepted = false
     try {
@@ -133,7 +136,7 @@ export const useChatStore = defineStore('chat', () => {
           }
           if(a&&event.type==='message_delta'){a.content+=event.content;a.status='streaming'}
           if(a&&event.type==='done')a.status='completed'
-          if(event.type==='error'){if(a)a.status='failed';error.value=event.message??'处理失败';throw new Error(error.value)}
+          if(event.type==='error'){if(a){a.status='failed';a.error_message=event.message;a.error_code=event.code}error.value=event.message??'处理失败';throw new Error(error.value)}
           return
         }
         if(event.metadata_schema_version===4||event.metadata?.schema_version===4){
@@ -217,6 +220,7 @@ export const useChatStore = defineStore('chat', () => {
         if (event.type === 'error') {
           if (a) {
             a.status = 'failed'
+            a.error_message=event.message;a.error_code=event.code
             if(a.metadata?.answer_mode==='auto'&&a.metadata.schema_version===2)a.metadata.execution={...a.metadata.execution,status:'failed',elapsed_ms:0,error_code:event.code??null}
           }
           error.value = event.message ?? '生成失败'

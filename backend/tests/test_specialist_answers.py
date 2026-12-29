@@ -63,6 +63,40 @@ async def test_knowledge_without_evidence_does_not_generate_facts(clarify, statu
     assert events[-1].result.answer_status == status and model.calls == 0
 
 
+async def test_knowledge_agent_retries_local_retrieval_before_failing():
+    from app.services.agents.knowledge import KnowledgeAgent
+    class FlakyRag:
+        gateway = None
+        calls = 0
+        async def retrieve(self, text):
+            self.calls += 1
+            if self.calls == 1:
+                raise AppError('RAG_TIMEOUT', '资料检索超时。', 503)
+            return {'items': [], 'revision': 1, 'needs_clarification': False}
+    rag = FlakyRag()
+    agent = KnowledgeAgent(Memory(), rag, Model(), Settings(_env_file=None, tool_retry_backoff_seconds=0))
+    events = [e async for e in agent.stream(context())]
+    assert rag.calls == 2 and events[-1].result.answer_status == 'insufficient_evidence'
+
+
+async def test_knowledge_agent_explains_exhausted_retrieval_failure():
+    from app.services.agents.knowledge import KnowledgeAgent
+    class BrokenRag:
+        gateway = None
+        calls = 0
+        async def retrieve(self, text):
+            self.calls += 1
+            raise AppError('RAG_TIMEOUT', '资料检索超时。', 503)
+    rag = BrokenRag()
+    agent = KnowledgeAgent(Memory(), rag, Model(), Settings(_env_file=None, tool_retry_backoff_seconds=0, tool_retry_max_attempts=2))
+    events = [e async for e in agent.stream(context())]
+    assert rag.calls == 2
+    assert [e.kind for e in events] == ['retrieval_result', 'text_delta', 'completed']
+    assert events[0].status == 'no_evidence'
+    assert events[-1].result.answer_status == 'insufficient_evidence'
+    assert '资料检索超时' in events[1].content
+
+
 @pytest.mark.parametrize('text,code', [('已收录规则[S1]',None),('猜测规则','RAG_CITATION_INVALID'),('规则[S2]','RAG_CITATION_INVALID')])
 async def test_knowledge_checks_actual_citations(text, code):
     from app.services.agents.knowledge import KnowledgeAgent

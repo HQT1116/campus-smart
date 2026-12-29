@@ -13,7 +13,7 @@ export const api = axios.create({ baseURL, timeout: 15_000, headers: { 'Content-
 export type MessageStatus = 'pending' | 'streaming' | 'completed' | 'failed' | 'interrupted' | 'unknown'
 export type AnswerMode = 'chat' | 'knowledge' | 'tools' | 'auto'
 export type AgentId = 'general_agent'|'knowledge_agent'|'venue_agent'|'billing_agent'
-export interface RoutingSummary { schema_version:1; route_type:'single_agent'|'multi_agent'|'clarification'; intents:('general'|'knowledge'|'venue'|'billing')[]; target_agents:AgentId[]; reason_code:'simple_expression'|'single_intent'|'multiple_intents'|'ambiguous_intent'|'low_confidence'; source:'prefilter'|'llm'; elapsed_ms:number; context_version:number }
+export interface RoutingSummary { schema_version:1; route_type:'single_agent'|'multi_agent'|'clarification'; intents:('general'|'knowledge'|'venue'|'billing')[]; target_agents:AgentId[]; reason_code:'simple_expression'|'single_intent'|'multiple_intents'|'ambiguous_intent'|'low_confidence'; source:'prefilter'|'llm'|'fusion'|'fallback'; elapsed_ms:number; context_version:number }
 export interface ExecutionSummary { agent_id:AgentId|null; effective_mode:'chat'|'knowledge'|'tools'|null; status:'pending'|'running'|'completed'|'failed'|'interrupted'|'skipped'; elapsed_ms:number|null; error_code:string|null }
 export interface AutoMessageMetadata { schema_version:2; answer_mode:'auto'; answer_status:'pending'|'answered'|'insufficient_evidence'|'needs_clarification'|'needs_split'|'pending_confirmation'; routing:RoutingSummary|null; execution:ExecutionSummary; knowledge:KnowledgeMetadata|null; preview_ids:string[] }
 export type ChatMetadata = KnowledgeMetadata | AutoMessageMetadata | MultiAgentMessageMetadata | PlannerMetadata | MetadataV5
@@ -24,7 +24,10 @@ export type DegradedStep = 'rewrite_unavailable'|'bm25_unavailable'|'dense_unava
 export interface KnowledgeSource { source_id:string; document_id:string; version_id:string; version:number; chunk_id:string; title:string; heading_path:string[]; line_start:number|null; line_end:number|null; page_start:number|null; page_end:number|null; content_hash:string; excerpt:string; source_url:string|null }
 export interface KnowledgeMetadata { schema_version:number; answer_mode:'knowledge'; answer_status:'pending'|'answered'|'insufficient_evidence'; knowledge_base_revision:number; sources:KnowledgeSource[]; cited_source_ids:string[]; degraded_steps?:DegradedStep[] }
 export interface KnowledgeChunk { content:string; title:string; heading_path:string[]; version:number; version_status:'ready'|'retired'; line_start?:number; line_end?:number; page_start?:number; page_end?:number }
-export interface ChatMessage { id: string; run_id?: string; role: 'user' | 'assistant'; content: string; status: MessageStatus; seq?: number; metadata?:ChatMetadata|null; tool_calls?:ToolActivity[];memory_activity?:MemoryActivity[] }
+export interface KnowledgeDocumentStatus { document_id:string; version_id:string|null; version:number|null; source_key:string; title:string; source_url:string|null; status:string; chunk_count:number; error_code:string|null; enabled:boolean; active:boolean }
+export interface KnowledgeDocumentList { knowledge_base_revision:number; items:KnowledgeDocumentStatus[] }
+export interface KnowledgeImportStatus extends KnowledgeDocumentStatus { import_id:string; idempotency_key:string }
+export interface ChatMessage { id: string; run_id?: string; role: 'user' | 'assistant'; content: string; status: MessageStatus; seq?: number; metadata?:ChatMetadata|null; tool_calls?:ToolActivity[];memory_activity?:MemoryActivity[]; error_message?:string; error_code?:string }
 export interface Conversation { conversation_id: string; title: string; updated_at?: string; active_run_id?: string | null }
 export interface History { items: ChatMessage[]; has_more: boolean; next_before_seq: number | null }
 export interface RunSnapshot { run_id: string; conversation_id: string; status: MessageStatus | 'running'; user_message: ChatMessage; assistant_message: ChatMessage; error_code?: string; error_message?: string }
@@ -34,14 +37,14 @@ const agentModes:Record<AgentId,string>={general_agent:'chat',knowledge_agent:'k
 export function checkRouting(value:unknown):asserts value is RoutingSummary {
   const r=value as RoutingSummary
   if(!r || r.schema_version!==1 || !['single_agent','multi_agent','clarification'].includes(r.route_type)
-    || !['prefilter','llm'].includes(r.source) || !Number.isInteger(r.elapsed_ms) || r.elapsed_ms<0 || !Number.isInteger(r.context_version) || r.context_version<0
+    || !['prefilter','llm','fusion','fallback'].includes(r.source) || !Number.isInteger(r.elapsed_ms) || r.elapsed_ms<0 || !Number.isInteger(r.context_version) || r.context_version<0
     || !Array.isArray(r.intents) || !Array.isArray(r.target_agents) || r.intents.length>4 || new Set(r.intents).size!==r.intents.length
     || r.target_agents.length!==r.intents.length || r.intents.some((intent,i)=>!['general','knowledge','venue','billing'].includes(intent)||r.target_agents[i]!==intent+'_agent')
     || (r.route_type==='single_agent' && (r.intents.length!==1||!['single_intent','simple_expression'].includes(r.reason_code)))
     || (r.route_type==='multi_agent' && (r.intents.length<2||r.reason_code!=='multiple_intents'))
     || (r.route_type==='clarification' && (r.intents.length!==0||!['ambiguous_intent','low_confidence'].includes(r.reason_code)))
     || (r.source==='prefilter' && (r.reason_code!=='simple_expression'||r.intents.join()!=='general'))
-    || (r.source==='llm' && r.reason_code==='simple_expression')) throw new Error('意图识别状态格式无效。')
+    || (r.source!=='prefilter' && r.reason_code==='simple_expression')) throw new Error('意图识别状态格式无效。')
 }
 export function checkExecution(value:unknown):asserts value is ExecutionSummary {
   const e=value as ExecutionSummary
@@ -184,6 +187,21 @@ export async function getRun(id: string) {
   checkMetadata(snapshot.assistant_message);return snapshot
 }
 export const getKnowledgeChunk = (id:string) => request<KnowledgeChunk>('/knowledge/chunks/' + encodeURIComponent(id))
+export const listKnowledgeDocuments = () => request<KnowledgeDocumentList>('/knowledge/documents')
+export async function uploadKnowledgeDocument(file: File, metadata: { source_key:string; title:string; source_url?:string }, idempotencyKey: string = crypto.randomUUID()) {
+  const form = new FormData()
+  form.append('file', file)
+  form.append('source_key', metadata.source_key)
+  form.append('title', metadata.title)
+  if (metadata.source_url?.trim()) form.append('source_url', metadata.source_url.trim())
+  const response = await fetch(baseURL + '/knowledge/documents/upload', {
+    method: 'POST',
+    headers: { 'X-Demo-User-Id': 'demo-user', 'Idempotency-Key': idempotencyKey },
+    body: form,
+  })
+  return checked(response) as Promise<KnowledgeDocumentStatus>
+}
+export const getKnowledgeImport = (idempotencyKey:string) => request<KnowledgeImportStatus>('/knowledge/imports/' + encodeURIComponent(idempotencyKey))
 
 export async function streamChat(conversationId: string, clientRequestId: string, message: string, onEvent: (event: StreamEvent) => void, signal: AbortSignal, answerMode:AnswerMode='chat') {
   const response = await fetch(baseURL + '/chat/stream', {

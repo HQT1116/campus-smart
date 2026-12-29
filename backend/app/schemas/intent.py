@@ -49,7 +49,7 @@ class IntentRoute(BaseModel):
     scores: IntentScores
     reason_code: Literal['simple_expression', 'single_intent', 'multiple_intents', 'ambiguous_intent', 'low_confidence']
     clarification_question: str | None
-    source: Literal['prefilter', 'llm']
+    source: Literal['prefilter', 'llm', 'fusion', 'fallback']
     elapsed_ms: int = Field(ge=0)
     context_version: int = Field(ge=0)
     execution_status: Literal['not_dispatched'] = 'not_dispatched'
@@ -63,7 +63,7 @@ class IntentRoute(BaseModel):
         if self.route_type == 'clarification':
             if self.intents or not self.clarification_question or not self.clarification_question.strip():
                 raise ValueError('Clarification requires a question and no targets')
-            if self.reason_code not in ('ambiguous_intent', 'low_confidence') or self.source != 'llm':
+            if self.reason_code not in ('ambiguous_intent', 'low_confidence') or self.source not in ('llm', 'fusion'):
                 raise ValueError('Invalid clarification reason')
         else:
             if self.clarification_question is not None:

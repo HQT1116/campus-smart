@@ -1,10 +1,10 @@
-# 学术 Agent 与论文检索设计
+# 学术 Agent：论文发现与摘要回答
 
-日期：2026-12-21。状态：**摘要首版已实现，默认关闭**。依赖 [MCP四领域设计](mcp-tools.md)，实现/启动/验证见 [实施记录](../implementation-mcp.md)，任务映射见 [学术计划](../superpowers/plans/2026-12-21-mcp-academic.md)。
+ACADEMIC_ENABLED 默认 false，依赖 MCP_ENABLED 和 INTENT_ENABLED。provider 为 arXiv，只检索元数据、阅读摘要和据此对比；不下载 PDF、不运行 MinerU、不建立论文向量库。已上传论文内容仍按公共知识库处理。
 
 ## 1. 能力与领域划分
 
-新增 academic 意图和 academic_agent，负责论文发现、按 ID 阅读摘要、根据摘要解释和比较研究目标与方法。knowledge_agent 继续负责公共校园资料；一般概念解释可由 general 处理，明确找论文/阅读某篇摘要/比较论文时进入 academic。同时询问校园规则与相关研究时允许 knowledge+academic，由原 Planner 分配，不能只凭“研究”一词强制路由。
+新增 academic 意图和 academic_agent，负责论文发现、按 ID 阅读摘要、根据摘要解释和比较研究目标与方法。knowledge_agent 继续负责公共知识库和上传资料；一般概念解释可由 general 处理，明确找论文/阅读某篇摘要/比较论文时进入 academic。同时询问校园规则与相关研究时允许 knowledge+academic，由原 Planner 分配，不能只凭“研究”一词强制路由。
 
 首个来源为 arXiv，PaperProvider 隐藏查询语法与 Atom 格式。首版不下载/解析 PDF、不调用 MinerU、不建论文向量库、不写入校园知识库，不声称覆盖所有文献库。arXiv 记录不保证经过同行评审，不能因其存在就声称正式发表或学术质量。
 
@@ -84,9 +84,9 @@ AcademicMetadata固定schema_version=1、basis=abstract、sources、cited_source
 
 ## 6. 缓存、限流与错误
 
-缓存和共享限流依 [MCP设计](mcp-tools.md)：搜索900秒、明确版本86400秒、未定版本900秒、空结果60秒；不缓存错误，不返回过期数据冒充最新。缓存命中仍执行平台鉴权、预算和审计。arXiv全实例单连接、起始间隔至少3秒；上游SDK/HTTP自动重试关闭，显式第二次只读动作仍计父预算。
+缓存和共享限流依 [MCP设计](mcp-tools.md)：搜索900秒、明确版本86400秒、未定版本900秒、空结果60秒；不缓存错误，不返回过期数据冒充最新。缓存命中仍执行平台鉴权、预算和审计。arXiv全实例单连接、起始间隔至少3秒；上游SDK/HTTP自动重试关闭，由平台运行时在父 deadline 内对读操作执行有限指数退避；失败会作为带有 recoverability 的结构化观测交回学术 Agent，参数错误由 Agent 改写检索参数，限流/暂时不可用耗尽退避后由 Agent 说明原因。明确版本读取仍不得重放写操作或绕过父预算。
 
-新增PAPER_QUERY_INVALID、PAPER_NOT_FOUND、PAPER_UPSTREAM_UNAVAILABLE、PAPER_RATE_LIMITED、PAPER_RESPONSE_INVALID、PAPER_RESULT_LIMIT、ACADEMIC_CITATION_INVALID。输入错误不可自动重试；上游限流的等待不得超过deadline；依赖失败不能转普通聊天伪造论文。一个学术子任务失败时，保留其他业务成功结果及预览。
+新增PAPER_QUERY_INVALID、PAPER_NOT_FOUND、PAPER_UPSTREAM_UNAVAILABLE、PAPER_RATE_LIMITED、PAPER_RESPONSE_INVALID、PAPER_RESULT_LIMIT、ACADEMIC_CITATION_INVALID。输入/绑定错误不在服务端盲目重试，而是交给 Agent 重新生成参数；上游限流、临时不可用、超时和响应校验异常按统一指数退避规则有限重试，等待不得超过 deadline。依赖失败不能转普通聊天伪造论文。重试耗尽后，学术观测保留安全错误码和恢复类型，Agent 可以继续改写或向用户解释；一个学术子任务失败时，保留其他业务成功结果及预览。
 
 ## 7. 仓储授权和恢复适配
 
@@ -100,4 +100,4 @@ v5转换保留原不可变分配/已终态任务/已提交报告规则，崩溃�
 
 必须覆盖：正常检索/ID版本/过滤分页/空结果、非法参数/未知ID、越权票据/工具、上游失败/限流/缓存、重复读/额度/取消、摘要截断、引用与来源归属、单目标/M1/M2a含五目标、部分失败、v1–v5恢复零重放、前端来源及API错误。真实协议用隔离Server和上游替身，不调用付费模型；真实arXiv与模型质量单列。
 
-论文元数据不新增SQL表，随聊天JSON保存有界来源快照；没有新论文持久化库。若实现发现必须改表，只新增Alembic并更新设计，不修改旧迁移。当前源码head0008、本机历史0007，启用新版ORM前先核对备份迁移；本轮未执行。
+论文元数据不新增SQL表，随聊天JSON保存有界来源快照；没有新论文持久化库。后续需要改表时只新增Alembic并同步设计，不修改旧迁移。当前 head 为 0009_knowledge_import，部署前核对迁移；学术元数据本身未新增表。

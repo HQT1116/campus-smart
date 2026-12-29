@@ -12,6 +12,8 @@ from app.core.errors import AppError
 from app.adapters.llm import ModelChunk
 from app.schemas.tools import ToolContext, ToolDecision
 from app.schemas.agent import ToolPolicy, AGENT_TOOLS
+from app.services.tool_recovery import safe_error
+from app.services.model_recovery import resilient_stream
 
 TOOLS_SYSTEM = ('你是校园模拟服务助手，只能使用提供的工具查询场馆、空闲时间、本人预约账单或生成预览。'
     '业务数据必须以本轮成功工具结果为依据，历史回答不代表当前状态。缺少场馆或明确日期时先追问。'
@@ -67,7 +69,7 @@ class AgentService:
         messages = self._budget(messages, [], history, recall)
         # Hold only a possible marker prefix so split deltas cannot leak it.
         marker, pending = '<｜DSML｜', ''
-        source = self.model.stream(messages)
+        source = resilient_stream(self.model, messages, self.settings)
         try:
             async for chunk in source:
                 pending += chunk.content
@@ -167,9 +169,19 @@ class AgentService:
                 from app.services.run_budget import current_budget
                 budget=current_budget.get()
                 if budget is not None and getattr(self.executor, 'gateway', None) is None: await budget.reserve_action()
-                result = await self.executor.execute(context, request, emit, **({'policy':self.policy} if self.policy else {}),
-                    **({'quota':task_context.tool_quota} if task_context else {}))
+                try:
+                    result = await self.executor.execute(context, request, emit, **({'policy':self.policy} if self.policy else {}),
+                        **({'quota':task_context.tool_quota} if task_context else {}))
+                except Exception as exc:
+                    # A failed read is data for the next model decision. The
+                    # model may change parameters or explain the concrete
+                    # failure; the outer step/call limits still apply.
+                    error = safe_error(exc, write=request.name.startswith('preview_'))
+                    if error['recoverability'] == 'fatal':
+                        raise
+                    result = {'error': error}
                 if results is not None and request.name in ('preview_reservation','preview_bill'):
-                    results.append(result)
+                    if 'error' not in result:
+                        results.append(result)
                 messages.append({'role':'tool', 'tool_call_id':request.id,
                                  'content':json.dumps(result, ensure_ascii=False, allow_nan=False)})

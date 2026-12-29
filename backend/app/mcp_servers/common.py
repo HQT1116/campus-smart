@@ -78,7 +78,8 @@ def create_business_server(server_id, settings, store, audit, business=None, wor
                 await audit.authorize_invocation(context, invocation.tool_call_id, name)
                 if name == 'knowledge_search':
                     raw = await rag.retrieve(args.query, min(args.context_budget or settings.rag_context_max_tokens, settings.rag_context_max_tokens),
-                        history=invocation.working_history if invocation.rewrite_reserved else None)
+                        history=invocation.working_history if invocation.rewrite_reserved else None,
+                        **({'document_id':args.document_id} if args.document_id else {}))
                     from app.schemas.mcp import KnowledgeItem
                     source_ids = {source['chunk_id'] for source in raw['sources']}
                     items = [{key:value for key,value in item.items() if key in KnowledgeItem.model_fields}
@@ -86,6 +87,7 @@ def create_business_server(server_id, settings, store, audit, business=None, wor
                     data = dict(status=raw['status'], knowledge_base_revision=raw['knowledge_base_revision'],
                         knowledge_base_id=settings.rag_knowledge_base_id, sources=raw['sources'], items=items,
                         degraded_steps=raw.get('degraded_steps', []), needs_clarification=raw.get('needs_clarification', False))
+                elif name == 'knowledge_read': data = await rag.read(args.model_dump())
                 elif name == 'list_venues': data = await business.list_venues()
                 elif name == 'check_availability': data = await business.check_availability(args.venue_id, args.date)
                 elif name == 'list_bills':

@@ -18,6 +18,7 @@ from app.repositories.chat import ChatRepository
 from app.services.memory import MemoryService
 from app.services.chat import ChatService
 from app.services.intent import IntentRoutingService
+from app.services.intent_matchers import EmbeddingIntentMatcher, KeywordIntentMatcher
 from app.repositories.tools import ToolRepository
 from app.services.tools import ToolExecutor
 from app.services.agent import AgentService
@@ -33,6 +34,9 @@ from app.services.business import BusinessQueryService
 from app.adapters.business import SQLBusinessAdapter
 from app.repositories.business import BusinessRepository
 from app.services.workflow import BusinessWorkflowService
+from app.services.ingestion import IngestionService
+from app.services.knowledge_upload import KnowledgeUploadService
+from app.services.remote_knowledge_importer import RemoteKnowledgeImporter
 from app.api.chat import router as chat_router
 from app.api.demo import router as demo_router
 from app.api.health import router as health_router
@@ -71,7 +75,17 @@ def create_app(settings=None, llm=None, cache=None, rag=None, intent_classifier=
         memory.recall_controller=RecallController(memory_recall or MemoryRecallModel(model,settings),search,settings)
         from app.services.memory_management import MemoryManagementService
         management=MemoryManagementService(memory_repo,memory_embedding,memory_vector,settings)
-    intent = IntentRoutingService(repo, intent_classifier if intent_classifier is not None else model, settings)
+    # Intent branches are independent.  The LLM classifier, optional embedding
+    # matcher and deterministic keyword matcher run in parallel per request;
+    # the routing service fuses whichever branches return valid results.
+    intent_embedding = None
+    if settings.intent_enabled and settings.embedding_configured:
+        from app.adapters.embedding import OpenAIEmbedding
+        intent_embedding = OpenAIEmbedding(settings)
+    intent = IntentRoutingService(repo, intent_classifier if intent_classifier is not None else model, settings,
+        semantic_matcher=EmbeddingIntentMatcher(intent_embedding, academic=settings.academic_enabled,
+            min_confidence=settings.intent_min_confidence) if intent_embedding else None,
+        keyword_matcher=KeywordIntentMatcher(academic=settings.academic_enabled))
     knowledge_repo = None
     embedding = vector = lexical = reranker = None
     if settings.rag_enabled:
@@ -99,6 +113,23 @@ def create_app(settings=None, llm=None, cache=None, rag=None, intent_classifier=
         if settings.rag_enabled and rag is None:
             from app.adapters.remote_rag import RemoteRagService
             rag = RemoteRagService(gateway, settings)
+    knowledge_upload = None
+    if (settings.rag_enabled and not settings.mcp_enabled and knowledge_repo is not None
+            and rag is not None and all(hasattr(rag, name) for name in ("embedding", "vector"))):
+        knowledge_upload = KnowledgeUploadService(
+            IngestionService(knowledge_repo, rag.embedding, rag.vector, settings),
+            knowledge_repo, settings,
+        )
+    elif settings.rag_enabled and settings.mcp_enabled:
+        knowledge_upload = RemoteKnowledgeImporter(settings)
+    if settings.rag_enabled:
+        from app.services.intent_catalog import PublishedCatalog
+        provider = knowledge_upload if settings.mcp_enabled else knowledge_repo
+        if provider is not None:
+            intent.catalog_provider = PublishedCatalog(provider).get
+    if rag is not None:
+        from app.services.knowledge_reading import KnowledgeReadingService
+        rag = KnowledgeReadingService(rag, model, settings)
     executor = ToolExecutor(business, tool_repo, settings, workflow=workflow, gateway=gateway)
     agent = AgentService(model, executor, settings) if settings.agent_enabled else None
     from app.adapters.agent_runtime import StructuredAgentModel
@@ -186,6 +217,7 @@ def create_app(settings=None, llm=None, cache=None, rag=None, intent_classifier=
                 await vector.close()
             if memory_embedding and hasattr(memory_embedding,'close'): await memory_embedding.close()
             if memory_vector and hasattr(memory_vector,'close'): await memory_vector.close()
+            if intent_embedding: await intent_embedding.close()
             if lexical:
                 await lexical.close()
             if reranker:
@@ -197,6 +229,7 @@ def create_app(settings=None, llm=None, cache=None, rag=None, intent_classifier=
     app.state.chat, app.state.memory, app.state.cache = chat, memory, cache
     app.state.intent = intent
     app.state.knowledge_repo = knowledge_repo
+    app.state.knowledge_upload = knowledge_upload
     app.state.tool_repo = tool_repo
     app.state.business, app.state.workflow = business, workflow
     app.state.tool_executor = executor

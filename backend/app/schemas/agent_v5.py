@@ -47,7 +47,7 @@ class RoutingSummary(FrozenModel):
     intents: list[IntentId] = Field(max_length=5)
     target_agents: list[AgentId] = Field(max_length=5)
     reason_code: Literal['simple_expression','single_intent','multiple_intents','ambiguous_intent','low_confidence']
-    source: Literal['prefilter','llm']
+    source: Literal['prefilter','llm','fusion','fallback']
     elapsed_ms: int = Field(ge=0)
     context_version: int = Field(ge=0)
 

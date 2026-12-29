@@ -10,6 +10,20 @@ import {taskPresentation} from '../src/services/multi.ts'
 import {plannerKnowledge,goalText} from '../src/services/plannerLoop.ts'
 import {MemoryPanelState,preferenceNames} from '../src/services/memory.ts'
 
+test('actual agent status explains failure without inventing a business preview',async()=>{
+  const source=await readFile(new URL('../src/components/AgentStatus.vue',import.meta.url),'utf8')
+  const {descriptor}=parse(source)
+  const compiled=compileScript(descriptor,{id:'failure-test',inlineTemplate:true})
+  const js=ts.transpileModule(compiled.content,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText
+  const result={exports:{}} as any
+  new Function('require','module','exports',js)(createRequire(import.meta.url),result,result.exports)
+  const metadata={routing:null,execution:{status:'failed',error_code:'MODEL_TIMEOUT'},preview_ids:[]}
+  const html=await renderToString(createSSRApp(result.exports.default,{metadata,messageStatus:'failed'}))
+  assert.match(html,/回答生成超时/);assert.doesNotMatch(html,/业务预览/)
+  const withPreview=await renderToString(createSSRApp(result.exports.default,{metadata:{...metadata,preview_ids:['p']},messageStatus:'failed'}))
+  assert.match(withPreview,/业务预览/)
+})
+
 test('actual academic source cards render versioned links, abstract scope and escaped content',async()=>{
   const source=await readFile(new URL('../src/components/AcademicSources.vue',import.meta.url),'utf8')
   const {descriptor}=parse(source)

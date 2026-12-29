@@ -29,6 +29,10 @@ class Rag:
         return dict(status='matched',knowledge_base_revision=3,revision=3,sources=[source],items=[item],
             context='unused',degraded_steps=[],needs_clarification=False,knowledge_base_id='campus-public')
     async def source(self, chunk_id): return evidence()[1]
+    async def read(self, arguments):
+        from app.schemas.knowledge_reading import KnowledgeReadResult
+        return KnowledgeReadResult(document_id='doc', version_id='ver', knowledge_base_revision=3,
+            items=[evidence()[1]], total=1, next_offset=1, has_more=False, truncated=False).model_dump()
 
 
 @pytest.fixture
@@ -115,3 +119,33 @@ async def test_internal_source_read_rejects_non_loopback_host_before_ticket_clai
             headers={'Authorization':'Bearer knowledge-test'})
     assert response.status_code==403
     assert response.json()['code']=='MCP_HOST_DENIED'
+
+
+async def test_agent_document_read_uses_gateway_and_rejects_general_agent(knowledge):
+    from app.adapters.remote_rag import RemoteRagService
+    from app.schemas.mcp import GatewayCallContext
+    app, gateway, rag, cfg = knowledge
+    context = await run_context(app)
+    remote = RemoteRagService(gateway, cfg)
+    result = await remote.read(dict(anchor_chunk_id='chunk', mode='section'),
+        gateway_context=GatewayCallContext(context, monotonic()+10, agent_id='knowledge_agent'))
+    assert result['items'][0]['content'] == '每天可以预约一次。'
+    with pytest.raises(AppError) as error:
+        await remote.read(dict(anchor_chunk_id='chunk', mode='section'),
+            gateway_context=GatewayCallContext(context, monotonic()+10, agent_id='general_agent'))
+    assert error.value.code == 'TOOL_NOT_ALLOWED'
+
+
+async def test_shared_remote_reader_audits_expansion_under_parent_budget(knowledge):
+    from app.adapters.remote_rag import RemoteRagService
+    from app.schemas.mcp import GatewayCallContext
+    from app.services.knowledge_reading import KnowledgeReadingService
+    from app.services.run_budget import RunBudgetState
+    app,gateway,rag,cfg=knowledge
+    context=await run_context(app)
+    budget=RunBudgetState(10,4,monotonic()+20)
+    result=await KnowledgeReadingService(RemoteRagService(gateway,cfg),None,cfg).retrieve('整篇文档',
+        gateway_context=GatewayCallContext(context,monotonic()+15,budget=budget,agent_id='knowledge_agent'))
+    assert result['items'][0]['content']=='每天可以预约一次。'
+    assert '全部' in result['reading_scope'] and budget.action_calls==2
+    assert await app.state.tool_repo.list_for_runs(context.user_id,context.conversation_id,[context.run_id])=={}

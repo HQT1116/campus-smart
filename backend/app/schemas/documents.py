@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 class ParsedBlock(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
-    block_type: Literal['heading', 'text', 'list', 'table', 'equation']
+    block_type: Literal['heading', 'text', 'list', 'table', 'equation', 'code']
     text: str = Field(min_length=1)
     heading_path: list[str] = Field(default_factory=list)
     page_start: int = Field(ge=1, le=200)

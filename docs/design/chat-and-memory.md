@@ -1,54 +1,6 @@
-# 聊天与记忆模块技术设计
+# 聊天、流式协议与工作上下文
 
-2026-12-21画像后续规则替代下文原“摘要同时提取”：每用户跨会话五次成功摘要独立参考25条原文提取开放类别画像，失败不影响摘要，允许空与去重。源码新增0008迁移，见 [画像设计](profile-memory-cadence.md)。
-
-2026-12-21统一模型入口已实现，契约以 [统一记忆检索](unified-memory-retrieval.md) 为准：retrieve_memory支持semantic/keyword/time/hybrid/list及模型生成的改写、关键词、带时区时间、角色、范围、条数和字段投影；检索默认优先当前会话，跨会话范围必须得到当前用户明确意图的服务端授权。精确SQL模式覆盖本人保留的归档/未归档原文，有精确total与稳定分页；混合采用RRF，语义原文由有效情景展开，不等同于逐消息向量索引。结果区分完整/候选/片段/省略正文；全量汇总须核对同检索链的连续页面。初始只见工作记忆，无新HTTP/迁移；旧query_chat_history、conversation_start和语义search保持解析兼容。新配额MEMORY_RETRIEVAL_*及召回输出768见新设计。
-
-2026-12-20 原文回查已实现：Planner/专业Agent默认仍只看工作记忆；主动搜索到情景后，可选择read_memory_source读取其归档来源5条原文。每次模型交付前重新SQL核验，来源删除/过期后撤销后续交付；回查不复活工作历史、不移动归档边界。按条分页与输出预算控制，过长单条标记content_truncated；“查看历史原文”活动仅投影状态/数量，不将原文写入SSE/运行元数据。详见 [来源回查方案](three-level-memory.md#64-情景来源原文回查2026-12-18-增量)。
-
-2026-12-17 三级记忆已实现，默认关闭：[技术方案](three-level-memory.md)、[计划](../superpowers/plans/2026-12-17-three-level-memory.md)、[实施记录](../implementation-three-level-memory.md)。新策略按单条completed消息>=15触发，严格最早5条由LLM摘要、可选提取偏好，私人索引与SQL提交后退出工作记忆；原始历史保留。偏好允许为空，相同值不重复写入。Planner/专业Agent初始仅见未压缩原文，长期情景/偏好须主动搜索。下文12条/6000 token、会话摘要注入和完整配对描述legacy_v1；新策略奇数消息、游标、缓存v2和关闭开关行为以新方案为准。源码和本机库均0007（2026-12-18备份迁移）；其他环境启动前先核对迁移。
-
-2026-12-17：跨会话情景/偏好已实现，见 [技术方案](three-level-memory.md)。下文120/150秒为默认总超时/租约，本机当前300/330秒。SSE基础表结合 [auto](specialist-agents-and-auto-chat.md)、[M1](multi-agent-orchestration.md) 与 [M2a](planner-react-orchestration.md#11-sse前端与兼容发布) 扩展读取；retrieval/tool事件也出现在相应auto路径。
-
-2026-12-17 M2a已实现、默认关闭：Planner分批规划/复评/合并与有界重规划、子Agent统一结构化ReAct、可信结果/证据和跨批绑定；新增metadata v4、批次/步骤SSE与0006审计。旧显式/单目标与M1继续兼容。实际模块、接口投影、验证与限制见 [设计](planner-react-orchestration.md) 和 [实施记录](../implementation-planner-react.md)。代码默认关闭不等于本机未启用：本机数据库已于2026-12-18升级至0007，用户当前配置已开启M2a并反馈简单试用可用；默认值、磁盘配置与验收范围见 [交接](../HANDOFF.md)。三级记忆已实现、默认关闭；源码和本机库均0007，见 [实施记录](../implementation-three-level-memory.md)。
-
-2026-12-16 多 Agent M1 已实现，默认关闭：Planner/子 Agent 前准备一次不可变记忆快照，子 Agent 独立渲染消息列表；一个父 run 由单协调者写 metadata v3，结束后刷新缓存。摘要保留失败、未执行与待确认限定；恢复保留成功任务，只中断未完成任务，不续跑。完整类型/事务/取消见 [技术设计](multi-agent-orchestration.md)，测试与限制见 [实施记录](../implementation-multi-agent.md)。
-
-2026-12-16 已实现增量：聊天新增可选 auto，默认仍 chat。先接受一次运行、再分类并执行单个专业 Agent，多意图在 M1 开关关闭时提示拆分，澄清正常追问；幂等仍 v2，新 auto metadata v2 与旧 knowledge v1 共存。ChatService 保留运行/SSE/检查点/终态职责，专业 Agent 封装普通/RAG/业务能力；所有新状态与正文同事务完成，恢复不重新分类或重放工具。完整契约见 [专业 Agent 与自动聊天](specialist-agents-and-auto-chat.md)。以下历史阶段描述保留；auto 以新设计及 [实施记录](../implementation-specialist-agents-auto.md) 为准。
-
-2026-12-15 阶段 5：tools 模式新增本人预约查询及预约/账单预览。精确多轮槽位通过 SQL BusinessDraft 保存，原始结构化工具参数/结果不复制到安全审计或 Redis 上下文；模型生成的正常业务答复仍作为聊天消息保存并可进入近期缓存，其中可能含用户本人业务信息。前端通过授权 API 读取业务预览，最终确认独立于聊天生成，仅接受用户点击后的 HTTP 请求。详见 [业务设计](venue-and-billing-tools.md)。
-
-2026-12-15 阶段 4：新增 tools 模式，使用受控只读 Agent；记忆组装使用独立系统规则，当前日期按 Asia/Shanghai。历史和运行快照增加安全 tool_calls 数组，原始工具结果仅存在当前模型上下文，不进入长期记忆缓存。tool_start/tool_result 在文本前或查询间发出；失败先发安全结果状态，再发 error。最终 done 仍要求回答成功落库。详见 [Agent 设计](agent-orchestration.md)。
-
-2026-12-15 3C：资料模式可从已校验归属的 completed 轮次读取最多 4 轮及已有摘要，为一次有界改写提供上下文；不把历史当新证据。邻块与种子一起接受最终预算检查，种子未入选时邻块不得独立入选；实际来源最多 10 个。需要澄清时不调用回答模型；非空降级记录随 metadata 恢复。
-
-> 2026-12-08 RAG 3A 增量：请求可指定 answer_mode（默认 chat），knowledge 使用独立检索服务及证据预算；先保留当前输入与证据，再装近期完整轮次和摘要。新增 retrieval_result 事件及消息来源 metadata；最终正文、引用集合与 completed 同事务保存，done 后发。旧幂等指纹兼容 chat，新指纹同时约束模式。无证据不调用回答模型，资料不足作为有效答复；依赖故障保持 failed/error。原阶段描述中的“未实现 RAG”指聊天阶段边界，增量契约以 [RAG 设计](rag.md) 为准，真实依赖验收另记。
-
-> 更新日期：2026-12-15。聊天、RAG 和受控业务模式已实现；当前使用 MySQL 事实存储、Redis 近期缓存及 MySQL 会话内滚动摘要。真实 MySQL/Redis 专用测试已在阶段 6 通过，真实模型 HTTP 联调已通过 9 组场景；本轮没有触发长对话在线摘要，摘要能力已有离线回归，不能合并宣称在线全覆盖。见 [交付记录](../implementation-delivery.md)、[在线记录](../implementation-online.md)。第 12 节为 2026-12-07 的历史证据。
-
-## 1. 目标与运行前提
-
-本模块提供真实模型的多轮聊天、会话历史恢复、Redis 短期记忆，以及受上下文预算约束的会话摘要。验收目标是：用户能连续提问、刷新后恢复历史、在依赖失败时看到正确状态，并且不同用户和会话之间不会串线。
-
-### 1.1 本阶段范围
-
-- 创建、列出会话，分页读取消息；接入 OpenAI 兼容的流式模型接口。
-- MySQL 保存会话、消息、聊天运行状态和滚动摘要；Redis 缓存当前会话的近期上下文。
-- 处理重复提交、同一会话并发发送、模型超时、客户端断开和后端异常重启。
-- 前端保存后端生成的会话/消息 ID，展示增量文本，恢复最终消息状态。
-
-跨会话情景记忆与自动偏好学习已按 [三级记忆方案](three-level-memory.md) 实现，默认关闭，偏好允许为空且不需要用户确认。自动事件重放、回答编辑/分支和独立任务队列尚未实现。RAG 与业务工具已按开头增量接入；精确业务状态保存在 SQL 草稿/预览中，预约与账单结果写入由独立确认流程控制。
-
-### 1.2 已有基础设施
-
-| 组件 | 当前约定 | 本模块用途 |
-| --- | --- | --- |
-| FastAPI | Windows 本机运行，已有 campus-smart Conda 环境 | HTTP API、SSE、协调应用服务 |
-| MySQL | 使用本机已经安装的 MySQL，按 MySQL 8.0+ 设计 | 持久化事实、事务、并发与幂等约束 |
-| Redis | 使用 Docker 中已部署、从本机后端可访问的 Redis | 近期上下文缓存 |
-| LLM | 外部 OpenAI 兼容 API，模型名和能力通过配置确定 | 流式回答、非流式会话摘要 |
-
-日常开发使用本地 Conda 后端、本地 Node.js 前端、本机 MySQL 和已有 Docker Redis。Redis 映射到 Windows 后可使用 127.0.0.1，认证和端口以 REDIS_URL 为准；不需要启动整套 Compose。自动化测试使用替身和临时 SQLite，不改写业务数据库或实际 .env。
+HTTP 总表见 [API 与模型](api-and-domain-model.md)，自动分派见 [Agent 执行](agent-orchestration.md)，情景/画像与私人检索见 [长期记忆](three-level-memory.md)。代码入口为 `backend/app/api/chat.py`、`services/chat.py`、`repositories/chat.py`、`services/memory.py`。启动命令统一见 [运行手册](../deployment.md)。
 
 ## 2. 架构与职责
 
@@ -118,7 +70,7 @@ flowchart LR
 | metadata | 可空 JSON，保存 RAG 来源/引用及非空降级；安全工具记录读取 tool_calls 表后组装为消息 tool_calls，不存原始结果或模型思考 |
 | created_at / updated_at | 创建与最近持久化时间 |
 
-接受新请求时，在一个事务中创建 completed 用户消息和 pending 助手消息，分别分配连续 seq。首次保存文本后助手变为 streaming；终态为 completed、failed 或 interrupted。历史列表可展示失败轮次，但后续模型输入只使用 completed 运行的完整用户/助手配对。
+接受新请求时，在一个事务中创建 completed 用户消息和 pending 助手消息，分别分配连续 seq。首次保存文本后助手变为 streaming；终态为 completed、failed 或 interrupted。历史列表可展示失败轮次；模型只用 completed 运行，legacy 按完整问答配对，three_level 保留工作边界后的单条角色/顺序。
 
 ### 3.4 chat_runs
 
@@ -214,7 +166,7 @@ stateDiagram-v2
 | 409 | CONVERSATION_BUSY / CHAT_REQUEST_RUNNING / CHAT_REQUEST_FINISHED / IDEMPOTENCY_CONFLICT | 根据运行信息恢复或提示等待 |
 | 503 | DATABASE_UNAVAILABLE / LLM_NOT_CONFIGURED | 拒绝新生成，不调用模型 |
 
-流开始后不能再修改 HTTP 状态，不能靠 HTTP 200 判断生成成功。模型错误映射为 MODEL_TIMEOUT、MODEL_RATE_LIMITED、MODEL_AUTH_ERROR、MODEL_CONNECTION_ERROR、MODEL_UNAVAILABLE 或 MODEL_REQUEST_REJECTED；鉴权与请求错误 retryable=false，其余允许用户手动重试，不自动重发。最终写入失败或结果无法核实时统一 RESULT_PERSIST_FAILED；确认已提交时仍返回 done。
+流开始后不能再修改 HTTP 状态，不能靠 HTTP 200 判断生成成功。模型错误映射为 MODEL_TIMEOUT、MODEL_RATE_LIMITED、MODEL_AUTH_ERROR、MODEL_CONNECTION_ERROR、MODEL_UNAVAILABLE 或 MODEL_REQUEST_REJECTED；鉴权与请求错误 retryable=false；首字前瞬态恢复见下文，客户端不自动重发 POST。最终写入失败或结果无法核实时统一 RESULT_PERSIST_FAILED；确认已提交时仍返回 done。
 
 ## 5. SSE 协议与前端行为
 
@@ -248,7 +200,7 @@ data: {"type":"done","request_id":"...","run_id":"...","conversation_id":"...","
 | error | 包含 code、message、retryable；表示失败或中断，不随后发送成功 done |
 | done | 完整回答、运行终态和上下文版本已经在 MySQL 成功提交，表示可恢复的成功 |
 
-每个正常连通的运行恰有一个终止事件：成功用 done，失败用 error。连接已断开时可能收不到任何终止事件。event_seq 和 SSE id 仅用于本次流排序与前端去重，本阶段不提供 Last-Event-ID 续传或 Redis 事件回放。
+每个正常连通的运行恰有一个终止事件：成功用 done，失败用 error。连接已断开时可能收不到任何终止事件。event_seq 和 SSE id 仅用于本次流排序与前端去重，当前不提供 Last-Event-ID 续传或 Redis 事件回放。
 
 ### 5.2 前端状态处理
 
@@ -258,13 +210,13 @@ data: {"type":"done","request_id":"...","run_id":"...","conversation_id":"...","
 - SSE 解析支持跨网络块的 UTF-8、LF/CRLF、空行分帧、多行 data 和注释心跳；JSON 错误单独处理，不吞掉回调抛出的业务错误。
 - 新建/切换会话时中止旧请求，使用会话与运行 ID 阻止迟到事件写入当前会话；组件与 store 使用同一响应式消息对象。
 - 刷新或意外断线后，读取历史与 GET /chat/runs/{run_id}。若 accepted 未收到或本地 run_id 丢失，从最新历史的 pending/streaming 助手消息读取 run_id，再查询快照。若仍在运行，以 2 秒间隔查询直到终态，单次恢复等待最多 360 秒；停止等待不等于服务器取消。
-- 本阶段不自动重新 POST 聊天请求，不自动重新执行工具。用户主动重试失败回答时生成新的 client_request_id，失败的旧记录保留。
+- 当前不自动重新 POST 聊天请求。工具读取在当前 Agent 运行内按统一有限退避策略恢复，失败会回到模型上下文并允许改参或解释具体原因；预览/确认等写操作不自动重放。用户主动重试失败回答时生成新的 client_request_id，失败的旧记录保留。
 - AbortController 中止连接视为停止生成；服务端检测后关闭上游并记录 interrupted。页面恢复以 MySQL 中的状态为准，不能承诺保留每一个已显示字符。
 
 ## 6. 一次聊天的数据流与一致性
 
 1. 路由解析输入并创建 request_id，用户上下文依赖获取身份。校验 MySQL 可用、模型配置有效和会话归属。
-2. 在短事务中完成第 4.3 节的幂等/并发检查，创建 run、用户消息与助手占位消息；设置active_run_id和RUN_LEASE_SECONDS配置的租约（默认150秒，本机当前330秒）。事务成功后才发送 accepted。
+2. 在短事务中完成第 4.3 节的幂等/并发检查，创建 run、用户消息与助手占位消息；设置active_run_id和RUN_LEASE_SECONDS配置的租约（默认150秒）。事务成功后才发送 accepted。
 3. 将 run 转为 running；MemoryService 核对 context_version，从 Redis 取上下文或回源 MySQL，必要时更新滚动摘要，再由 ContextBuilder 校验总预算。
 4. 调用 LLM 流，按模型增量发送 message_delta。模型调用期间不持有数据库事务或数据库连接。
 5. 每 1 秒或累计新增 1024 字符时（先满足者）短事务保存部分回答；等待模型下一段输出期间也必须检查定时条件，不能依赖新文本到达。仅有未保存内容时执行。每次保存核验占用和租约；退出时取消并等待未完成的模型读取，再关闭上游流。
@@ -279,9 +231,9 @@ MySQL 是唯一事实来源，不做 Redis/MySQL 双写事务。Redis 的上下�
 
 ### 7.1 各类记忆的职责
 
-| 类型 | 内容 | 存储与本阶段状态 |
+| 类型 | 内容 | 存储与当前状态 |
 | --- | --- | --- |
-| 完整历史 | 所有原始消息、失败状态与运行记录 | MySQL，本阶段实现 |
+| 完整历史 | 所有原始消息、失败状态与运行记录 | MySQL，当前实现 |
 | 工作记忆 | three_level_v1 为未压缩原文；legacy_v1 为近期完整轮次和会话摘要 | Redis v2/v1 缓存、MySQL 可重建 |
 | 会话滚动摘要 | legacy_v1 较早完整轮次的事实、目标和未解决问题 | 仅旧策略注入；新策略不使用此摘要 |
 | 情景记忆 | 最早 5 条消息的 LLM 摘要，跨会话主动检索 | MySQL + 独立私人 Chroma，已实现，不默认注入 |
@@ -308,7 +260,7 @@ MySQL 是唯一事实来源，不做 Redis/MySQL 双写事务。Redis 的上下�
 }
 ```
 
-只缓存已完成运行的消息和摘要，不把当前 pending/streaming 或失败回答作为记忆。缓存最多保留最近 16 条已完成消息（8 个完整轮次）；这是模型上下文窗口，不是 MySQL 历史保留上限。当前用户消息从本轮输入单独加入一次。
+只缓存已完成运行的消息和摘要，不把当前 pending/streaming 或失败回答作为记忆。缓存默认保留最近16条已完成消息（legacy为8个完整轮次，three_level按单条边界）；这是模型上下文窗口，不是 MySQL 历史保留上限。当前用户消息从本轮输入单独加入一次。
 
 未来的槽位/任务状态可使用独立命名空间，不与文本缓存混放。预约 ID、账单 ID、待确认草稿等业务状态必须由其数据库记录支撑；缓存、摘要或模型文本均不能证明用户已授权写操作。
 
@@ -321,11 +273,11 @@ MySQL 是唯一事实来源，不做 Redis/MySQL 双写事务。Redis 的上下�
 3. 摘要覆盖范围之后的最近完整历史轮次，按 seq 升序保留原有 role。
 4. 当前用户消息，仅追加一次。后续 RAG/工具结果由受控节点加入并占用同一预算。
 
-只从 completed 运行提取成对消息；失败轮次的用户消息与助手残片都排除。摘要与原文使用 summary_through_seq 分界，避免重复注入同一段历史。没有摘要的轮次被截断时，原文仍留在 MySQL。
+legacy 只从 completed 运行提取成对消息，three_level 使用边界后单条消息；两者均排除失败轮次。legacy用summary_through_seq、three_level用working_archived_through_seq分界，避免重复注入历史。没有摘要的轮次被截断时，原文仍留在 MySQL。
 
 默认输入预算 8192 token，回答最多 2048 token，额外预留 1024 token。实际输入上限取 8192 与“配置的模型窗口 - 回答上限 - 预留量”的较小值；系统提示词、摘要、当前输入和角色封装开销均计入。
 
-优先保留系统提示词、当前消息和最近轮次。先不带摘要，从最旧完整轮次裁剪至预算内；仅在剩余预算能完整容纳摘要时加入摘要。摘要不能挤掉可保留的近期轮次，也不截断摘要、当前问题或半个配对。当前输入最多 4000 个估算 token；基本预算超限时在开始 SSE 前返回 INPUT_TOO_LONG。
+优先保留系统提示词、当前消息和近期工作原文。先不带摘要，legacy从最旧完整问答对裁剪，three_level从最旧单条消息裁剪；仅余量能完整容纳时加入legacy摘要。当前问题不截断，legacy不留下半个配对。当前输入最多 4000 个估算 token；基本预算超限时在开始 SSE 前返回 INPUT_TOO_LONG。
 
 计数封装为可注入的 TokenCounter 适配器。首版使用 UTF-8 字节数加消息封装开销保守估算，并记录计数方法及是否估算；常见汉字通常占 3 字节，默认 4000 预算可能在约 1333 个汉字时触发，不能等同于供应商计费 token。模型专用 tokenizer 留作后续适配，不增加首版依赖。上游报告超长时不自动重发生成请求。
 
@@ -333,7 +285,7 @@ MySQL 是唯一事实来源，不做 Redis/MySQL 双写事务。Redis 的上下�
 
 legacy_v1 以完整轮次为单位摘要，不删除 MySQL 原文。首次默认在未摘要的 completed 消息达到 12 条，或历史达到 6000 token 时触发；至少保留最近 4 个完整轮次原文，只有更早的可用轮次才进入摘要。three_level_v1 则严格在未压缩消息 >=15 时提取最早 5 条，不使用此旧规则。
 
-- 本阶段按需在下一次上下文构建时压缩；accepted 可先返回，摘要调用计入本轮总耗时。每轮至多一次摘要调用，单次超时 5 秒，输出最多 512 token，不自动重试。
+- 当前按需在下一次上下文构建时压缩；accepted 可先返回，摘要调用计入本轮总耗时。每轮至多一次摘要调用，单次超时 5 秒，输出最多 512 token，不自动重试。
 - 摘要候选从 MySQL 读取，不受 Redis 16 条缓存上限影响。按 summary_through_seq 之后的最早完整轮次选择前缀，最近 4 轮不参与；单批最多 32 条消息，旧摘要、摘要指令和候选合计不超过模型输入预算。无法放入一个完整轮次时跳过，剩余候选留待后续请求，不能把未处理轮次标为已摘要。
 - 输入为旧摘要与本次新覆盖的完整轮次；只保留用户明确提供的事实、目标、实体、未解决问题和已验证的结果。推测或失败工具结果不能写成事实。
 - 写入时同时更新 summary_text、summary_through_seq、summary_updated_at 并递增 context_version；使用原 context_version 和 active_run_id 条件更新，冲突时丢弃这次摘要。
@@ -349,7 +301,7 @@ legacy_v1 以完整轮次为单位摘要，不删除 MySQL 原文。首次默认
 | Redis 缓存失效或服务不可达 | 短超时后回源 MySQL，继续聊天，记录降级；不创建另一份会话 |
 | MySQL 在接受请求前不可用 | 503，拒绝开始模型生成 |
 | LLM 配置缺失 | 503，不使用回显冒充真实回答 |
-| LLM 首 token 超时、限流或断流 | 保存已有文本，run/助手消息标 failed，发送对应 error；不发送 done |
+| LLM 超时、限流或断流 | 首个可见文本前的瞬态失败可重试一次；耗尽或已输出文本后保存部分内容并标 failed，不发送 done |
 | 完整回答的最终事务失败或提交结果未知 | 先查询该 run；仅确认已 completed 时可按成功发送 done。明确未提交时条件更新为 failed。数据库持续不可用时不发送 done，状态等待租约回收，客户端看到 RESULT_PERSIST_FAILED，不覆盖可能已经完成的记录 |
 | Redis 在回答提交后写失败 | 保持 completed，正常发送 done，下次版本核对后重建 |
 | 客户端断开/主动停止 | 取消上游请求，尽力在 5 秒清理窗口保存已取得文本并标 interrupted、释放占用；未成功保存的增量可能丢失 |
@@ -357,7 +309,7 @@ legacy_v1 以完整轮次为单位摘要，不删除 MySQL 原文。首次默认
 | done 丢失但 MySQL 已提交 | 前端查 run 快照看到 completed，恢复完整回答，不再次生成 |
 | 摘要生成失败 | 覆盖序号不变，回退到受预算约束的近期原文，不影响原始历史 |
 
-LLM 默认连接超时 5 秒、首 token/连续无输出超时 30 秒，总运行上限 120 秒（含上下文和摘要），run 租约 150 秒。本阶段不自动重试模型生成，客户端适配器显式关闭 SDK 默认重试，以免重复计费、重复文本或未来重复调用工具。error.retryable 只表示可由用户发起新的尝试。
+LLM 默认连接超时 5 秒、首 token/连续无输出超时 30 秒，总运行上限 120 秒（含上下文和摘要），run 租约 150 秒。SDK 默认重试关闭；model_recovery.resilient_stream 仅在首个可见文本前对瞬态故障额外尝试一次，受父预算约束。已经输出文本不自动重放。error.retryable 只表示可由用户发起新的尝试。
 
 正常结束必须收到供应商可识别的终止标记；网络 EOF 本身不等于正常完成。供应商报告长度截断时保留部分文本并以 OUTPUT_LIMIT_REACHED 标 failed，避免把不完整内容当作完整记忆；普通文字拒答属于有效模型回答，可 completed，上游鉴权失败或拒绝请求属于 failed。
 
@@ -402,28 +354,13 @@ Redis 按实际认证方式填写：仅密码认证可省略用户名；无认�
 
 后续增加聚合统计：缓存命中率、回源率、摘要失败率、完成率、连接中断率、重复提交拦截次数和 P50/P95 延迟；首版不提供指标采集平台。PRD 中 8 秒 P95 为后续测量目标；长回答和摘要轮次单独统计，不能以当前设计承诺所有生成在 8 秒内结束。
 
-## 10. 与当前骨架的差异及落地顺序
-
-当前已拆分路由、服务、仓储及适配器；会话 ID 必填、请求 ID 独立生成，事件与前端状态按第 4～5 节实现。本轮修正上下文裁剪、定时检查点、成功后缓存刷新及命中续期、计数适配器与错误码。
-
-已有实现按以下顺序形成；后续修正同样先写失败行为测试：
-
-1. 配置/用户上下文、路由与服务分层、MySQL 会话和消息/run 表迁移、统一错误与请求 ID。
-2. 会话列表/消息历史 API、SQL 事务接受请求、运行快照、并发和幂等约束。
-3. Redis 适配器、缓存版本校验、MySQL 回源、近期完整轮次和上下文预算。
-4. LLM 适配器与统一 SSE、检查点、最终提交、错误/断线与到期恢复。
-5. 前端创建/切换/恢复会话、流解析、状态展示与主动停止。
-6. 按需摘要、覆盖序号、失败回退与整条链路的集成验证。
-
-本轮不修改数据库结构、实际 .env 或依赖安装；完成修正后将验证结果写入第 12 节。
-
 ## 11. 验证与验收场景
 
 | 场景 | 必须观察到的结果 |
 | --- | --- |
 | 真实多轮聊天 | “我叫小明”后追问“我叫什么”，请求模型的上下文包含本会话事实 |
 | 刷新/后端重启 | 会话与已完成消息可从 MySQL 恢复；Redis 为空也能继续 |
-| 会话隔离 | 新会话不带旧摘要，不把其他会话的历史传给模型 |
+| 会话隔离 | 新会话不带旧摘要；初始输入只含本会话，私人检索另受显式范围授权 |
 | 跨用户读取 | 会话、消息、run 快照均返回 404，且不先读取其他用户缓存 |
 | 未授权身份输入 | 请求体 user_id、history、system_prompt 被拒绝，非开发环境不接受演示头 |
 | 重复请求 | 相同逻辑请求仅有一个 run、两条消息和一次生成；返回恢复信息 |
@@ -443,31 +380,3 @@ Redis 按实际认证方式填写：仅密码认证可省略用户名；无认�
 | done 丢失 | 快照恢复已提交完整回答，不产生重复消息或调用 |
 
 自动化验证包含服务层单元测试、API/SSE 测试、独立 MySQL/Redis 集成测试和前端交互测试。模型单元测试用可注入的流式适配器模拟错误；真实模型另做少量显式启用的联调，不在每次测试中产生外部费用。
-
-## 12. 2026-12-07 历史修正与验证记录
-
-2026-12-07，先更新行为约定，再增加失败测试并修复代码。未修改表结构、实际 .env、依赖清单或部署方式。
-
-| 修正项 | 已验证行为 |
-| --- | --- |
-| 上下文裁剪 | 大摘要不挤掉可保留的近期完整轮次；总输入仍受预算约束 |
-| 定时检查点 | 模型暂停且没有新文本时仍定时保存；停止后取消待完成读取并关闭流 |
-| 缓存刷新 | 成功后刷新到最新版本，下一轮可命中；短会话命中无需重读历史。归属和摘要触发判断仍访问数据库，不消除所有 SQL |
-| 缓存续期 | 只有有效且未被并发替换的快照续期；过期版本、损坏结构不作为记忆 |
-| 缓存失败 | 成功后刷新抛错或超时均保持 completed，正常发送 done |
-| 计数接口 | 可注入计数器，默认保守估算；超长摘要不推进覆盖范围 |
-| 错误协议 | 模型认证、拒绝、限流、连接和超时脱敏分类，不重试；最终持久化错误使用 RESULT_PERSIST_FAILED |
-| 日志 | 记录计数方式、上下文大小、首文本及总耗时、终态；测试确认不包含消息正文 |
-
-在仓库根目录执行：
-
-```powershell
-& "D:\condaenv\campus-smart\python.exe" -s -m pytest backend\tests -q
-cd frontend
-npm test
-npm run build
-```
-
-结果：后端 **59 passed, 2 skipped**，前端 **7 passed**，前端构建成功。本轮新增 24 个后端回归用例（含参数化场景）。后端有既有 TestClient/httpx 弃用提示；构建有既有 chunk 体积提示，不影响命令通过。
-
-边界：使用临时 SQLite、模型 HTTP 替身及 Redis 替身，不连接业务数据库、不调用付费模型。两个真实集成用例因未提供 TEST_MYSQL_URL/TEST_REDIS_URL 跳过；真实行锁、Redis Lua/TTL 和模型兼容性仍需专用环境联调。聚合监控、模型专用 tokenizer、统一认证、RAG 与业务工具按各自阶段推进。摘要日志的输入/输出值使用估算，尚不返回供应商摘要 usage，不能作为计费用量。

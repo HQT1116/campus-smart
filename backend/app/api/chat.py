@@ -41,6 +41,8 @@ class ChatRequest(BaseModel):
     conversation_id: UUID
     client_request_id: UUID
     message: str = Field(min_length=1, max_length=8000)
+    # The workbench always sends auto. Keep chat as the wire default for old
+    # clients that omit the field during the compatibility window.
     answer_mode: Literal["chat", "knowledge", "tools", "auto"] = "chat"
 
     @field_validator("message")

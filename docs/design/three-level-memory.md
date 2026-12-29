@@ -1,14 +1,10 @@
-# 三级记忆技术方案
+# 工作记忆、情景记忆、画像与统一检索
 
-2026-12-21画像规则更新：每个用户跨会话累计五次成功情景摘要，独立参考这五批二十五条原文提取一次画像；类别不再限于六种。详细状态机、预算、兼容与0008迁移以 [画像聚合设计](profile-memory-cadence.md) 为准。
-
-2026-12-21模型检索入口统一改造以 [统一记忆检索设计](unified-memory-retrieval.md) 为准：retrieve_memory选择语义/关键词/时间/混合/顺序浏览，模型生成改写、过滤和投影参数，统一分页/完整性/预算；旧工具保持解析兼容。执行计划见 [计划](../superpowers/plans/2026-12-21-unified-memory-retrieval.md)。本文件6.1–6.6描述既有存储与兼容路径，新模型协议/召回融合及配置以新设计为准。
-
-更新日期：2026-12-21。状态：**代码已实现，默认关闭；已接入情景来源回查及通用关键词/时间/批量原始历史查询，独立测试与运行边界见 [实施记录](../implementation-three-level-memory.md)**。本文件是实现依据，实际接口与取舍已同步；步骤见 [开发计划](../superpowers/plans/2026-12-17-three-level-memory.md) 和 [回查计划](../superpowers/plans/2026-12-18-memory-source-read.md)，通用查询开发顺序见6.6，运行状态见 [交接](../HANDOFF.md)。新增迁移0007，本机开发库已按授权备份升级；2026-12-18已核实3条情景进入私人Chroma，[专项核查](../audit-three-level-memory-2026-12-18.md)记录当时存储证据和检索预算等修正。来源/起点/条件查询增量无需新迁移。2026-12-21只读检查真实.env已为15/5，上次触发值冲突已消除；开发者未修改真实.env、重启服务或调用付费模型。
+`THREE_LEVEL_MEMORY_ENABLED` 默认 false，与公共 RAG 独立。MySQL 保存历史、状态与权限，独立私人 Chroma 保存可重建情景/偏好索引，Redis 缓存工作原文；初始上下文不自动注入长期内容。本文合并原三级记忆、画像节奏、统一检索及兼容来源回查规则。
 
 ## 1. 用户要求与精确定义
 
-用户确定：对话达到 15 条，自动提取较早 5 条，经 LLM 摘要存进向量库，再从工作记忆删除这 5 条；偏好由模型总结，无需询问用户；Planner 和各专业 Agent 只能初始看到未压缩原文，长期记忆必须主动检索。其余技术选择由开发者决定，先方案与计划，后续依此编码。
+用户确定：对话达到 15 条，自动提取较早 5 条，经 LLM 摘要存进向量库，再从工作记忆删除这 5 条；偏好由模型总结，无需询问用户；Planner 和各专业 Agent 只能初始看到未压缩原文，长期记忆必须主动检索。下文记录已实现契约、兼容边界和未完成验证。
 
 开发和测试统一采用以下口径：
 
@@ -28,7 +24,7 @@
 | 只写向量后删缓存 | 难以可靠回源授权、处理删除和中断 | 不采用 |
 | 独立记忆服务/任务队列 | 部署和一致性成本较高 | 后续按需引入 |
 
-MySQL 是记录、权限、来源与生命周期的事实源；Chroma 保存摘要文本和向量，索引可由 SQL 重建；Redis 仅缓存工作原文。LLM、Embedding 和私人向量库通过适配器注入，不增加 LangChain/LangGraph/MCP/动态 Skill。
+MySQL 是记录、权限、来源与生命周期的事实源；Chroma 保存摘要文本和向量，索引可由 SQL 重建；Redis 仅缓存工作原文。LLM、Embedding 和私人向量库通过适配器注入，私人记忆不经 MCP，不增加 LangChain/LangGraph 或动态 Skill。
 
 ~~~mermaid
 flowchart TD
@@ -58,7 +54,7 @@ conversations 新增 memory_policy（legacy_v1/three_level_v1，迁移默认 leg
 - THREE_LEVEL_MEMORY_ENABLED=true 时在接受聊天 POST 的事务中切换会话策略，并为已有 >=15 条的积压幂等创建任务；GET/独立路由不切换。新模式从归档边界 0 读取 completed 原文，不继承旧摘要，不从摘要生成情景。
 - 旧长会话不自动全量回填；每次继续聊天最多处理一批，积压可由有界维护命令显式处理。
 - 新 PreparedMemory.rows 仅来自工作边界之后的原文，summary_text 固定为空。当前问题单独追加一次。取消新模式 pairs() 限制，允许奇数和首条 assistant，保留 role/seq；预算裁剪按最旧单条移除，不截断内容。预算裁剪不等于归档。
-- 2026-12-18 修正校园服务上下文：MemoryService 的文本预算后，AgentService 仍需按完整 JSON 为系统规则、任务范围、工具定义/参数/结果预留空间，在请求副本上继续裁剪旧历史。主动召回不进入工具决策；最终回答刷新召回后再次校验整体容量。当前问题、系统指令和本轮工具证据不可裁剪，细节见 [受控工具循环设计](agent-orchestration.md)。压缩提取/索引失败时仍保留全部 SQL 原文并延期，不能以“必须等压缩成功”作为继续聊天的条件。
+- 业务上下文：MemoryService 的文本预算后，AgentService 仍需按完整 JSON 为系统规则、任务范围、工具定义/参数/结果预留空间，在请求副本上继续裁剪旧历史。主动召回不进入工具决策；最终回答刷新召回后再次校验整体容量。当前问题、系统指令和本轮工具证据不可裁剪，细节见 [受控工具循环设计](agent-orchestration.md)。压缩提取/索引失败时仍保留全部 SQL 原文并延期，不能以“必须等压缩成功”作为继续聊天的条件。
 - legacy_v1 保留现有 12 条/6000 估算 token、完整轮次滚动摘要；新模式不同时运行旧策略。
 - 已切换会话关闭开关时暂停压缩/搜索，但不回退工作边界、不注入旧摘要、不复活原文；长期数据不自动删除。
 
@@ -66,7 +62,7 @@ PreparedMemory 仍为冻结快照，增加 memory_policy、working_archived_thro
 
 Redis 新键 campus:{APP_ENV}:chat:v2:{user_id}:{conversation_id}:context，schema_version=2，保存策略、版本、工作边界、最多 16 条未压缩近期原文，TTL 1800 秒；可配置消息上限。验证 seq/角色/边界，不要求成对。新模式不读 v1；保留原子版本写入、有效命中续期。SQL 最终归档递增 context_version，缓存失败下次按版本回源；先验证归属再读缓存。
 
-IntentRoutingService 对新模式仅取未压缩原文最近最多 8 条，不读旧 summary、不搜索长期、不触发维护。指代不清可澄清；独立路由始终零记忆写操作。
+IntentRoutingService 通过 routing_history 取最近最多 8 条完成消息，允许跨归档边界取得追问焦点，不读旧 summary、不搜索长期、不触发维护。指代不清可澄清；独立路由始终零记忆写操作。
 
 ## 4. 压缩状态机、触发和恢复
 
@@ -76,7 +72,7 @@ IntentRoutingService 对新模式仅取未压缩原文最近最多 8 条，不�
 
 情景全流程最多 12 秒，LLM 最多 8 秒，Embedding/向量使用剩余时间；一次结构化调用只生成情景摘要。画像每五批单独执行，沿用同一组预算且每父运行最多尝试一个画像任务。LLM 输出最多 1536 个供应商 token，情景最多 512 个估算 token。固定 5 条来源与 Schema/规则必须整体放入输入预算，否则 MEMORY_COMPACTION_INPUT_LIMIT，保留原文，不截断来源或减批；画像完整25条过大时 MEMORY_PROFILE_INPUT_LIMIT，不影响已成功的情景归档。
 
-2026-12-18 提取约束修正：当前估算器按UTF-8字节计数，512不是512个汉字或供应商token。模型提示必须明确动态MEMORY_EPISODE_MAX_TOKENS字节上限及保守的中文长度建议；发给模型的summary Schema同步合理字符上限和字节说明，来源列表明确本批5个ID，不要求生成偏好。服务端仍按真实UTF-8字节复核，不截断摘要或放松来源校验、不增加自动模型重试。
+提取容量：当前估算器按UTF-8字节计数，512不是512个汉字或供应商token。模型提示必须明确动态MEMORY_EPISODE_MAX_TOKENS字节上限及保守的中文长度建议；发给模型的summary Schema同步合理字符上限和字节说明，来源列表明确本批5个ID，不要求生成偏好。服务端仍按真实UTF-8字节复核，不截断摘要或放松来源校验、不增加自动模型重试。
 
 提取失败细分安全错误码：MEMORY_EXTRACTION_OUTPUT_TRUNCATED（输出截断）、MEMORY_EXTRACTION_OUTPUT_INCOMPLETE（未完整结束/非法调用）、MEMORY_EXTRACTION_JSON_INVALID（非严格JSON）、MEMORY_EXTRACTION_SCHEMA_INVALID（字段或类型错误）、MEMORY_EXTRACTION_OUTPUT_LIMIT（完整响应容量）、MEMORY_EXTRACTION_SUMMARY_LIMIT（摘要字节上限）、MEMORY_EXTRACTION_SOURCE_INVALID（5条来源不匹配）。结构化传输输入容量用MEMORY_COMPACTION_INPUT_LIMIT。底层解析仅提供固定reason分类，不记录异常原文/模型返回/用户字段值；错误码在既有compaction和activity中留存，无需DDL。历史统一MEMORY_EXTRACTION_INVALID不能反向判定具体原因。
 
@@ -124,80 +120,6 @@ EpisodeDraft只含summary与source_message_ids；独立ProfileDraft包含prefere
 
 同用户同 key 只有一个 active：manual 编辑优先 explicit，explicit 优先 inferred，同级按来源时间比较，时间相同保留当前active记录，不按后台处理时间。替代与激活同事务。删除偏好记录 forget_before，旧来源不得重新学回，新表达可重建。情景默认保留 180 天，偏好 365 天，过期直接不召回，后续清理索引。支持查看/主动更正/删除，自动提取不依赖确认；偏好也需主动搜索。
 
-## 6. 私人索引与搜索协议
-
-### 6.1 隔离与回源
-
-新增可注入的 PrivateMemoryVectorStore 适配器，与公共 ChromaVectorStore 分开。默认目录 .data/memory/chroma，启动校验解析后路径不得等于公共 .data/rag/chroma；集合 private-memory-{embedding_profile前32字符}，metadata固定scope=private_memory及完整profile。允许复用现有 Embedding 适配器与配置，不复用公共集合或公共 BM25。
-
-Chroma记录ID为memory_id；向量元数据：record_version、kind、owner_key、content_hash、embedding_profile；documents 保存摘要或规范化偏好文本，不保存原始 5 条聊天。owner_key 是服务端按 APP_ENV/user_id 生成的稳定哈希，仅用于检索过滤。
-
-query/delete/verify 都有 owner_key/profile 约束。候选必须 SQL 回源验证 user_id、active、未删除、未过期、record_version/hash 及快照可见版本；正文以 SQL 为准，不先将向量 document 交给模型。伪造元数据、孤儿/staged/旧版本/墓碑均丢弃。
-
-### 6.2 类型与算法
-
-当前模型能力为统一retrieve_memory及命中后按需调用的read_memory_source，完整输入/融合/分页见 [统一检索设计](unified-memory-retrieval.md)。本节以下search_memory属于保留的兼容契约，不是新模型能力表入口；首次上下文仍不含长期正文。旧search_memory参数：
-
-~~~json
-{"query":"之前聊过的羽毛球场馆偏好","kinds":["episodic","preference"],"top_k":3}
-~~~
-
-MemorySearchArgs：query 1–500 字符、最多 512 个估算 token；mode=semantic（默认）/conversation_start；kinds 是非空去重子集，默认两种；top_k 1–3；extra=forbid。无 user_id、自定义过滤、路径/集合参数；scope仅允许current_conversation/all_conversations，跨会话范围由服务端依据当前用户输入授权。semantic默认优先当前会话，含本会话已归档历史；只有当前用户明确要求其它/历史/全部会话时才允许all_conversations，未获明确意图时服务端强制current_conversation并标记SCOPE_FORCED_CURRENT。conversation_start仅定位服务端当前会话首批，见6.5；不能搜索其他会话尚未归档原文。
-
-MemorySearchResult：status=matched/empty/unavailable/limit_reached、mode=semantic/conversation_start，items 最多 3（起点模式最多1），degraded_code 可空。MemoryHit 固定 memory_id/kind/text/record_version/source_conversation_id/source_message_ids/source_time/basis（偏好时）/historical_only=true。单次正文最多 1200 个估算 token，按完整条目裁剪，不截断摘要。
-
-semantic模式每次 query 做一次 Embedding，向量取最多 12 候选，cosine distance<=0.50，再 SQL 过滤/排序，返回至多 top_k。0.50 是未校准开发初值。conversation_start只查询SQL首批，不调用Embedding/向量。无合格命中返回 empty，不补发全部偏好、不回退公共 RAG/完整聊天；依赖失败 unavailable，有限继续当前任务并明确记忆不可用。
-
-### 6.4 情景来源原文回查（2026-12-18 增量）
-
-用户授权实现“先检索情景摘要，再按需回查其来源原文”。新增内部只读 `read_memory_source`，参数 `memory_id`（非空，最多36字符）、`offset`（0–4，默认0）、`limit`（1–5，默认5）；禁止传 user_id、conversation_id、任意 message_id、SQL 或时间范围。必须使用**当前消费者在同一父运行中已 search_memory 命中的 episodic ID/版本**，其他消费者的命中不构成授权；未命中、偏好、过期、删除、替代、新于快照或不存在记录不返回原文。不同会话仅允许同一服务端用户。
-
-MemorySourceResult 包含 operation=read_source、status、source（可空）、degraded_code。source 含 memory_id/record_version/source_conversation_id、messages、offset/limit/next_offset、historical_only=true及conversation_start（默认false，起点核验见6.5）；每条原文保留 id/run_id/seq/role/content/source_time，并带 content_truncated。来源只取该条情景绑定的5条 completed 消息，不扩展到邻居、不扫描其他会话未压缩历史。SQL 复核有效记忆、源会话归属、committed 压缩批次、来源ID/hash及归档边界；原始聊天仍保留、不因回查重新进入工作缓存。
-
-默认单次结果最多2400个UTF-8估算字节，按序返回；整条消息放不下时返回明确标记 content_truncated 的 Unicode 安全片段，不声称是完整原文。offset/next_offset按消息分页，最多5条；极长单条的其余内容由用户历史界面查看，本版不做字符游标。无法容纳元数据则结构化 MEMORY_SOURCE_OUTPUT_LIMIT。每消费者最多2次、父run最多4次，独立于原2次/8次语义搜索，但共享父动作/截止时间；每次超时3秒，不调用Embedding/向量/LLM，不自动重试。环境字段 MEMORY_SOURCE_PER_CONSUMER、MEMORY_SOURCE_MAX_CALLS_PER_RUN、MEMORY_SOURCE_MAX_TOKENS、MEMORY_SOURCE_TIMEOUT_SECONDS 均有上限/有效值校验。
-
-来源回查增量原先将RecallController扩为continue/search/read_source及5次决策；6.6通用查询加入后现行协议为continue/search/read_source/query_history、9次决策，见7.1。M2a子Agent的memory_read_source与搜索共用私人observations，消耗一个原有步骤；最后一步仍只能finish。Planner最终compose仅使用已获得并复核的内容，不新增读取。所有交付模型前重新SQL读取/核验，不信任缓存原文；删除/过期即时撤销该情景来源后续交付。通用查询读取仍保留的聊天，遵循6.6的独立删除语义。
-
-原文与摘要同为不可信私人背景，不能注册为公共资料/业务证据、DomainOutput、InputBinding或操作授权。最新回查优先于旧召回结果占用背景预算；可裁剪请求副本中的较早工作历史/旧召回结果，保留当前问题、系统规则、RAG证据和本轮工具结果，不改变冻结快照或SQL。
-
-审计/SSE新增 operation=read_source，记录数量/状态/耗时/安全错误码，不含原文、memory_id、来源会话或参数正文；M2a步骤投影为tool/read_memory_source，不把私人内容写入公开metadata。前端活动显示“查看历史原文”，历史GET/运行恢复零执行。复用现有审计表String字段，无需DDL或迁移；不新增让模型任意读取历史的HTTP接口。
-
-### 6.3 运行隔离与可信等级
-
-每个消费者（Planner/某个专业任务）只看自己的命中 observation；Planner 结果不自动传子任务，子任务命中列表不自动传兄弟或 Planner。用户要求回忆时最终回答可包含相关历史，但不得把命中列表包装成业务输出/公共证据。
-
-快照固定 user_memory_revision；只接纳不高于该 revision 的记录，运行中新增加的下轮可见。删除/更正/过期即时优先：运行内可暂存已召回observation；每次交给模型前按ID/版本重新SQL回源，忽略缓存正文并复核当前状态。已发送给进行中供应商请求的上下文无法追回，后续模型请求必须排除已撤销命中；不改变执行中的原始工作快照。
-
-长期 observation 明确标记 historical_only，不能进入 system role、EvidenceRegistry 的 tool/knowledge 证据、DomainOutput 或 InputBinding。场馆名可作为重新查找线索，历史 ID/金额不能直接绑定。knowledge_agent 可理解指代，校园事实仍须本轮 RAG 引用。
-
-### 6.5 会话起点检索（2026-12-21 首问纠错）
-
-只读排查确认：用户询问“还记得我问你的第一个问题吗”时，search和read_source均成功，但实际读取的是seq16/21–24，模型将该片段中的首问误认为全会话首问。原始seq1为问候，seq3为首个实质问题，均仍保留且属于首个有效归档批次。语义相似度不保证时间顺序，增加top_k或只加强摘要不能保证准确定位。
-
-扩展现有search_memory参数mode=semantic（默认）/conversation_start，由模型主动决定；query仍必填，作为意图描述。conversation_start只按服务端当前会话查询expected_cursor=0的committed首批情景，忽略语义排名，不调用Embedding或向量查询，最多返回1条情景摘要；仍占原搜索/父动作额度并成功审计后才授权read_memory_source。不得传会话ID或用户ID，不自动按关键词触发，不回退到其他会话/最早仍有效的后续批次。首批未归档、已删除/过期、新于冻结revision或来源校验失败则empty，继续使用确实可用的工作原文或明确无法确认。
-
-MemorySearchResult新增mode，表示本次检索语义；MemorySource新增conversation_start（默认false），仅在来自已审计conversation_start命中、SQL再次确认当前会话首批且来源完整有效时设true。分页仍按该批最多5条原文，offset>0时必须明确该页未包含批次开头。所有交付前重新核验首批标识，删除首批不能改用下一批或缓存原文。原有跨会话语义搜索与同消费者隔离不变，无新HTTP端点、迁移或环境字段。
-
-检索决策提供working_archived_through_seq，提醒当前工作窗口可能不含起点；回答规则要求区分“第一条发言”与“第一个实质问题”，根据用户原文角色/seq说明问候与后续提问，不将摘要叙述顺序、语义最高分或当前窗口首条当作整个会话起点。最终背景说明及ReAct/Planner提示同步此规则；没取得起点依据就不能断言“记得，第一个问题是…”。
-
-开发顺序：本节与PRD先更新；失败测试覆盖语义命中后续批次、起点检索绕过索引并回查1–5、跨会话隔离、首批删除/过期/快照/坏来源无替补、权限与SQL/审计失败、原文分页/复核、真实HTTP替身与SSE安全投影；实现后跑完整后端、前端测试和构建，证据写入实施记录。真实LLM语义质量单独验收。
-
-### 6.6 通用原始对话条件查询（2026-12-21 范围修正）
-
-用户澄清首问仅为例子，需要按关键词/时间查找原文、列出问过的问题、总结当前会话全部提问类型。6.5只解决起点，不能替代通用历史查询。新增内部只读query_chat_history，和search_memory语义召回、read_memory_source来源核对并列；不要求先命中情景，原文以MySQL为准，默认仍不注入长期内容，由Planner/专业Agent主动选择。旧conversation_start作为兼容模式保留，模型优先用通用条件与顺序查询。
-
-参数ChatHistoryArgs：scope=current_conversation（默认）/all_conversations（仅当前用户明确要求其它会话时生效，服务端未授权时强制current_conversation并标记SCOPE_FORCED_CURRENT）、role=user（默认）/assistant/all；keywords最多5项、每项非空最多80字符，keyword_match=all（默认）/any，逐项不区分英文字母大小写的字面子串匹配，百分号/下划线等不作为SQL通配符；start_time/end_time为可选ISO8601带时区时间，半开区间[start,end)，服务端转UTC；order=asc（默认）/desc；limit默认20、最大50；cursor为服务端生成的不透明游标。无关键词/时间过滤即按范围列出全部匹配的已完成消息，列用户消息不等于服务端判断每条都是问句，问题分类由LLM依据原文完成。禁止自传user_id/conversation_id/message IDs/SQL。当前输入尚未completed，不计历史结果，可由回答模型单独理解。
-
-ChatHistoryResult operation=query_history、status、query_id、filters、messages、total_matches、offset、next_cursor、has_more、complete、degraded_code。消息含id/conversation_id/seq/role/content/source_time/content_truncated。查询包括已归档及未归档的原始聊天，仅当前服务端用户、消息/run均completed、固定快照时间以前且不属于当前run；跨会话额外通过Conversation.user_id及ChatRun.user_id约束。按created_at/conversation_id/seq/id稳定排序及键集游标分页。游标绑定当前用户/父run/消费者、规范化过滤条件及快照，不能被其他消费者/运行或改换条件复用；无有效游标返回结构化错误，不猜测下一页。
-
-默认单次完整JSON最多8000 UTF-8估算字节；页面已有完整消息而下条装不下时，整条留到下一页，只有空页仍放不下的单条才显式content_truncated后推进消息游标。剩余全文仍可由用户历史界面查看，不提供字符游标。total_matches为固定查询范围的匹配数量，offset为本页之前已交付消息数；has_more/next_cursor标明剩余消息。complete仅本页offset=0、覆盖全部匹配且无正文截断时为true；分批全部读取必须核对相同filters的连续offset区间覆盖0至total_matches且保留页面无截断，不能用末页has_more=false冒充全部。输入预算裁剪掉早页、达到读取/步骤/时间上限或单条截断时必须说明结果部分覆盖，不能声称总结全量。无限长对话不承诺单轮穷举。字面子串包含查询可能扫描本人范围的消息，受3秒上限保护；未新增全文索引，尚未做大规模MySQL性能验收。
-
-新读取每消费者最多4次/父run8次、3秒超时；每次查询原子扣一次父动作，无Embedding/Chroma/额外LLM、无自动重试。RecallController新增query_history决策及remaining_history_queries，消费者决策上限9（原搜索2+来源2+历史4+continue），内部observations上限9；M2a新增memory_query_history动作，消耗原有步骤，最后一步仍只能finish。历史结果只进私人observations，不作业务参数/授权/公共证据/DomainOutput；交付前依据query_id从同run服务端查询记录重新SQL核验，不信任缓存正文。
-
-删除情景记忆/偏好只删除长期记录，不删除原始聊天；通用历史查询可读取仍保留的本人原始消息，此语义须与管理面板现有说明保持。审计/SSE operation=query_history仅数量/状态/耗时/安全错误码和参数hash；前端显示“查询对话记录”，不得传关键词、时间条件、正文或来源ID。复用现有String审计字段，无数据库迁移或新HTTP接口。新增MEMORY_HISTORY_PER_CONSUMER=4、MAX_CALLS_PER_RUN=8、MAX_TOKENS=8000、TIMEOUT_SECONDS=3（同MEMORY_HISTORY_前缀），只更新.env.example、不修改真实.env。
-
-开发计划：先本节/PRD，后失败测试与实现；仓储SQL覆盖字面关键词AND/OR、时区半开区间、角色/范围、归档与未归档、失败/当前run排除、稳定分页与归属；服务覆盖游标绑定/配额/截断与覆盖/SQL审计失败/复核；接通RecallController/Planner/ReAct与前端安全活动，增加多页问题列表→最终回答及恢复测试，最后运行完整后端/前端/构建并记录限制。沿用既有可替换适配器，不增加依赖。
-
 ## 7. Planner、专业 Agent 与模式接入
 
 ### 7.1 显式模式、单目标与 M1
@@ -232,7 +154,7 @@ Plan 请求增加内部 memory_observations，compose 请求只携带 Planner �
 
 ## 8. 数据模型与迁移
 
-首版迁移0007_three_level_memory，父0006_agent_steps；本机2026-12-18已备份升级0007。画像增量新增0008_profile_memory，当前源码head0008，本轮未升级现有库。新表沿用InnoDB/utf8mb4/utf8mb4_bin、UTC DATETIME(6)，0001–0007不改。新迁移支持相同结构重入并拒绝列/类型/外键/索引/引擎排序规则冲突；新代码加载前先备份迁移。
+情景记忆迁移 0007_three_level_memory，父 0006_agent_steps；画像增量使用 0008_profile_memory。当前 head 为 0009_knowledge_import，运行库状态以 alembic current 为准。新表沿用InnoDB/utf8mb4/utf8mb4_bin、UTC DATETIME(6)，0001–0007不改。新迁移支持相同结构重入并拒绝列/类型/外键/索引/引擎排序规则冲突；新代码加载前先备份迁移。
 
 | 对象 | 字段与约束 |
 | --- | --- |
@@ -243,7 +165,7 @@ Plan 请求增加内部 memory_observations，compose 请求只携带 Planner �
 | memory_operations | id/user_id、operation_kind=edit/forget/delete（delete为索引清理）、idempotency_key/payload_hash、target_record_id、phase、attempt_count/next_attempt_at/error_code；唯一(user_id,idempotency_key)，索引维护/管理幂等 |
 | memory_access_audits | id/user_id/run_id/conversation_id、consumer_id、action_kind、query_digest、result_count、status/error_code/elapsed_ms/created_at；无检索词/正文/提示词 |
 
-情景来源固定5个ID，画像候选来源最多25个ID；手工更正保留替代关系与旧来源，不伪造消息。0008新增memory_profile_jobs及情景任务/长期记录profile_job_id，见画像设计；来源跨会话的画像source_conversation_id为null，仅本人全局范围可检索。SQL索引覆盖(user_id,kind,status,expires_at)、(user_id,preference_key,status)、(phase,next_attempt_at,lease_expires_at)。有效偏好替代依靠用户锁，不假定nullable unique能限制MySQL NULL行。
+情景来源固定5个ID，画像候选来源最多25个ID；手工更正保留替代关系与旧来源，不伪造消息。0008新增memory_profile_jobs及情景任务/长期记录profile_job_id，见下文画像聚合；来源跨会话的画像source_conversation_id为null，仅本人全局范围可检索。SQL索引覆盖(user_id,kind,status,expires_at)、(user_id,preference_key,status)、(phase,next_attempt_at,lease_expires_at)。有效偏好替代依靠用户锁，不假定nullable unique能限制MySQL NULL行。
 
 运行活动的原始审计与压缩状态均保存在 SQL。记录 model_id/extraction_schema_version、源时间与向量 profile 供追溯。SQL/向量载荷摘要由服务端规范化后计算，不信任模型提供的 hash。
 
@@ -278,24 +200,24 @@ SQL tombstone 后旧向量不可召回，清理失败可补偿。删除不回退
 
 ## 10. 配置与可观测性
 
-只改 Settings/.env.example/文档，不覆盖真实 .env。
+配置由Settings与.env.example定义；真实.env由维护者管理。
 
 | 新配置 | 默认/约束 |
 | --- | --- |
 | THREE_LEVEL_MEMORY_ENABLED | false |
-| MEMORY_COMPACTION_TRIGGER_MESSAGES / BATCH_MESSAGES | 15 / 5，首版固定组合校验 |
-| MEMORY_COMPACTION_TIMEOUT_SECONDS / LLM_TIMEOUT_SECONDS | 12 / 8 |
-| MEMORY_COMPACTION_INPUT_MAX_TOKENS / OUTPUT_MAX_TOKENS | 24000 / 1536，另受模型窗口约束 |
-| MEMORY_EPISODE_MAX_TOKENS / MAX_PREFERENCE_CANDIDATES | 512 / 3 |
-| MEMORY_SEARCH_TIMEOUT_SECONDS / MAX_CALLS_PER_RUN / PER_CONSUMER | 5 / 8 / 2 |
-| MEMORY_RECALL_DECISION_TIMEOUT_SECONDS / MAX_OUTPUT_TOKENS | 3 / 768，最多9次选择；已有.env显式256须自行调整 |
-| MEMORY_RETRIEVAL_PER_CONSUMER / MAX_CALLS_PER_RUN | 4 / 8，统一工具五种模式共享，分别上限4/8 |
-| MEMORY_RETRIEVAL_MAX_TOKENS / TIMEOUT_SECONDS | 8000 UTF-8估算字节（完整JSON），范围1024–16000 / 5秒，最大10秒 |
-| MEMORY_SOURCE_PER_CONSUMER / MAX_CALLS_PER_RUN | 2 / 4，分别上限2/4 |
-| MEMORY_SOURCE_MAX_TOKENS / TIMEOUT_SECONDS | 2400 UTF-8估算字节（含结果元数据），范围1024–4000 / 3秒，最大5秒 |
-| MEMORY_HISTORY_PER_CONSUMER / MAX_CALLS_PER_RUN | 4 / 8，分别上限4/8 |
-| MEMORY_HISTORY_MAX_TOKENS / TIMEOUT_SECONDS | 8000 UTF-8估算字节（完整结果JSON），范围1024–16000 / 3秒，最大5秒 |
-| MEMORY_SEARCH_TOP_K / CANDIDATES / MAX_TOKENS | 3 / 12 / 1200 |
+| MEMORY_COMPACTION_TRIGGER_MESSAGES / MEMORY_COMPACTION_BATCH_MESSAGES | 15 / 5，首版固定组合校验 |
+| MEMORY_COMPACTION_TIMEOUT_SECONDS / MEMORY_COMPACTION_LLM_TIMEOUT_SECONDS | 12 / 8 |
+| MEMORY_COMPACTION_INPUT_MAX_TOKENS / MEMORY_COMPACTION_OUTPUT_MAX_TOKENS | 24000 / 1536，另受模型窗口约束 |
+| MEMORY_EPISODE_MAX_TOKENS / MEMORY_MAX_PREFERENCE_CANDIDATES | 512 / 3 |
+| MEMORY_SEARCH_TIMEOUT_SECONDS / MEMORY_SEARCH_MAX_CALLS_PER_RUN / MEMORY_SEARCH_PER_CONSUMER | 5 / 8 / 2 |
+| MEMORY_RECALL_DECISION_TIMEOUT_SECONDS / MEMORY_RECALL_MAX_OUTPUT_TOKENS | 3 / 768，最多9次选择；已有.env显式256须自行调整 |
+| MEMORY_RETRIEVAL_PER_CONSUMER / MEMORY_RETRIEVAL_MAX_CALLS_PER_RUN | 4 / 8，统一工具五种模式共享，分别上限4/8 |
+| MEMORY_RETRIEVAL_MAX_TOKENS / MEMORY_RETRIEVAL_TIMEOUT_SECONDS | 8000 UTF-8估算字节（完整JSON），范围1024–16000 / 5秒，最大10秒 |
+| MEMORY_SOURCE_PER_CONSUMER / MEMORY_SOURCE_MAX_CALLS_PER_RUN | 2 / 4，分别上限2/4 |
+| MEMORY_SOURCE_MAX_TOKENS / MEMORY_SOURCE_TIMEOUT_SECONDS | 2400 UTF-8估算字节（含结果元数据），范围1024–4000 / 3秒，最大5秒 |
+| MEMORY_HISTORY_PER_CONSUMER / MEMORY_HISTORY_MAX_CALLS_PER_RUN | 4 / 8，分别上限4/8 |
+| MEMORY_HISTORY_MAX_TOKENS / MEMORY_HISTORY_TIMEOUT_SECONDS | 8000 UTF-8估算字节（完整结果JSON），范围1024–16000 / 3秒，最大5秒 |
+| MEMORY_SEARCH_TOP_K / MEMORY_SEARCH_CANDIDATES / MEMORY_SEARCH_MAX_TOKENS | 3 / 12 / 1200 |
 | MEMORY_MAX_COSINE_DISTANCE / PREFERENCE_MIN_CONFIDENCE | 0.50 / 0.80，待校准初值 |
 | MEMORY_EPISODE_RETENTION_DAYS / PREFERENCE_RETENTION_DAYS | 180 / 365 |
 | MEMORY_CHROMA_PERSIST_DIR | .data/memory/chroma，与公共目录不同 |
@@ -304,17 +226,18 @@ SQL tombstone 后旧向量不可召回，清理失败可补偿。删除不回退
 
 日志/审计仅记录标识、状态、数量、阶段、耗时、query哈希和安全错误类型，不输出私人正文或SDK异常载荷。最终回答仍沿用既有usage；结构化提取/召回及Embedding没有完整计费统计，不能据此计算总费用。
 
-维护入口python -m app.cli.memory，支持process-compactions、repair-index、expire；--limit默认10、最多100，支持--user-id、process-compactions的--conversation-id及--dry-run只读；repair-index支持--after继续扫描。--reset-blocked必须显式指定用户和会话。process-compactions会调模型，repair-index会调Embedding。启动/GET不执行付费维护，删除/过期先SQL失效再补偿索引清理。物理清理后清空对应长期正文/值/来源ID及已提交任务草稿，不删除原聊天。
+维护命令与范围见下文“面板会话范围与显式维护”及[运行手册](../deployment.md)。物理清理后清空对应长期正文/值/来源ID和已提交任务草稿，不删除原聊天。
 
 ## 11. 模块与服务接口
 
 | 文件（backend/app/ 下） | 责任/接口 |
 | --- | --- |
 | schemas/memory_retrieval.py、repositories/memory_retrieval.py、services/memory_retrieval.py | 统一MemoryRetrievalArgs/Item/Result、SQL精确过滤/计数/键集分页、向量来源展开/RRF、有界投影与运行内游标/复核；MemorySearchService.retrieve统一入口 |
-| schemas/memory.py | WorkingMessage、CompactionDraft、MemorySearchArgs/Result、MemorySourceArgs/Result、ChatHistoryArgs/Result、MemoryObservation、RecallDecision、MemoryActivity、管理类型 |
+| schemas/memory.py | WorkingMessage、EpisodeDraft、ProfileDraft、兼容CompactionDraft、MemorySearchArgs/Result、MemorySourceArgs/Result、ChatHistoryArgs/Result、MemoryObservation、RecallDecision、MemoryActivity、管理类型 |
 | models/memory.py、repositories/memory.py | 表/归属/来源固定/领取与 CAS/偏好替代/幂等/召回回源，不调外部服务 |
 | services/memory_compaction.py | MemoryCompactionService.process_one(context,reserve_final=False) -> CompactionOutcome，最多一批 |
-| adapters/memory_extraction.py | MemoryExtractionModel.extract(messages,source_ids,existing_preferences) -> CompactionDraft |
+| adapters/memory_extraction.py | MemoryExtractionModel.extract(messages,source_ids,existing_preferences) -> EpisodeDraft；existing_preferences仅保留兼容签名，不送入情景提取输入 |
+| adapters/profile_extraction.py、services/memory_profiles.py | ProfileExtractionModel.extract(...) -> ProfileDraft；MemoryProfileService独立组织五批来源/画像状态机 |
 | adapters/private_memory.py | PrivateMemoryVectorStore.upsert/query/verify/delete，封装私人Chroma |
 | services/memory_search.py | MemorySearchService.search(context,consumer_id,args,prepared) -> MemorySearchResult；read_source(context,consumer_id,args,prepared,results) -> MemorySourceResult |
 | services/chat_history.py、services/memory_search.py | query_history(context,consumer,args,prepared) -> ChatHistoryResult；SQL条件查询、运行内游标授权、输出/配额/审计与交付前复核 |
@@ -326,7 +249,7 @@ SQL tombstone 后旧向量不可召回，清理失败可补偿。删除不回退
 | schemas/agent_runtime.py、planner_loop.py、planner_public.py | 内部观测与公开步骤映射，无证据/绑定权限提升 |
 | cli/memory.py | 有界维护，无常驻 worker |
 
-前端新增 services/memory.ts、components/MemoryPanel.vue，修改 stores/chat.ts、services/api.ts 与 WorkbenchView.vue 恢复安全活动。保留现有 answer_events、知识引用校验和业务策略；公共 RAG 不接收私人路径。计划给出逐项文件、失败测试和接口细节。
+前端新增 services/memory.ts、components/MemoryPanel.vue，修改 stores/chat.ts、services/api.ts 与 WorkbenchView.vue 恢复安全活动。保留现有 answer_events、知识引用校验和业务策略；公共 RAG 不接收私人路径。现行验证结果与待修问题见[验证记录](../implementation.md)。
 
 ## 12. 验收矩阵与限制
 
@@ -338,7 +261,7 @@ SQL tombstone 后旧向量不可召回，清理失败可补偿。删除不回退
 | LLM/向量化/索引/SQL 各阶段失败 | 未最终提交不移除原文；聊天成功不回滚，固定 ID 补偿 |
 | 幂等/领取过期/重启 | 无重复情景/偏好，旧 claim 不提交，GET/启动零模型 |
 | 无主动搜索 | 初始无摘要/偏好/目录，零 Embedding/向量查询 |
-| 同用户跨会话搜索 | 相关归档可召回，不相关/其他用户/尚未归档旧会话不可返回 |
+| 同用户跨会话搜索 | 默认current；当前用户明确授权all后可检索其他会话。语义仅情景/偏好及其来源；关键词/时间/list可查范围内已归档和未归档completed原文；绝不返回他人数据 |
 | 来源原文回查 | 先同消费者同run命中；仅该情景5条来源；分页/片段/配额/审计受限；删除后后续模型请求无缓存原文 |
 | 显式/单目标/M1/M2a | 每种入口可主动搜索，单快照、角色隔离、预算有限 |
 | 模型偏好 | 合格自动生效，零确认；无 user 来源/低置信/非法 key 拒绝 |
@@ -349,4 +272,134 @@ SQL tombstone 后旧向量不可召回，清理失败可补偿。删除不回退
 
 已知限制：每请求一批使大积压逐步消化；固定5条情景或25条画像来源过长可能blocked，需调整预算后显式维护恢复；模型推断可能失真，门槛未校准；画像要等五批成功摘要且提取/索引成功后才跨会话可用。每任务最多3候选，多于上限的细节可能漏提；同义新类别依靠模型优先复用key，无语义合并器。无正式认证不公开部署；后台队列/全量自动回填/正式质量测评不随本增量实现。
 
-新增后端行为先失败测试，覆盖正常/参数/权限/外部失败；完成后运行后端全量、前端测试与生产构建，并以独立真实 MySQL/Redis/Chroma 验证迁移、并发和补偿。真实模型抽样与质量测评分开。实际验证及未运行项目见 [实施记录](../implementation-three-level-memory.md)，不以方案矩阵代替测试证据。
+新增后端行为先失败测试，覆盖正常/参数/权限/外部失败；完成后运行后端全量、前端测试与生产构建，并以独立真实 MySQL/Redis/Chroma 验证迁移、并发和补偿。真实模型抽样与质量测评分开。实际验证及未运行项目见 [实施记录](../implementation.md)，不以方案矩阵代替测试证据。
+
+## 画像按五批成功情景聚合
+
+每个服务端用户跨会话累计成功提交的情景摘要，每五批组成一个持久化画像任务。每批仍为最早五条已完成消息，所以一次画像参考固定的二十五条原始消息及已有画像。情景摘要先独立完成向量核验和 SQL 归档，画像失败不回滚摘要、不推进工作记忆边界。只有 committed 摘要参与计数；领取、失败和重试不计数。
+
+新增 memory_profile_jobs 表，保存固定摘要来源、来源 hash、阶段、草稿、租约、重试次数和安全错误码；memory_compactions.profile_job_id 标记已经分组，memory_records.profile_job_id 关联产出的画像。用户状态行锁串行分组，每次最多创建一个五批任务，任务内来源顺序固定。重启后恢复同一任务；空画像也标记完成并消耗该组。已有 committed 摘要在后续聊天维护或显式 process-profiles 中参与分组，不在迁移、GET 或启动时调用模型。
+
+画像独立于摘要执行，聊天前置维护只做摘要，回答保存后最多尝试一个画像任务。两类维护分别受超时和父运行模型额度约束；时间/额度不足则下次聊天或 CLI 重试。画像固定二十五条来源，完整输入超预算时返回安全错误，不静默丢弃来源。默认沿用 MEMORY_COMPACTION_* 预算与 MEMORY_MAX_PREFERENCE_CANDIDATES=3；完整提示还受 RUNTIME_INPUT_MAX_TOKENS 与 LLM_CONTEXT_WINDOW 限制，TOKEN 字段沿用现有 UTF-8 字节估算器。新增偏好类别总数没有六类限制，单次候选仍最多三条。首次失败十秒后、第二次六十秒后可重试，三次后 blocked；显式维护可重置。
+
+PreferenceKey 改为 1–64 字符的 snake_case 名称，模型优先复用已有 key；六个内置类别保持原有值域，其他稳定非敏感偏好允许自由短值，长度 1–80。禁止身份、凭据、联系方式、健康财务画像或可执行指令；提示词约束加服务端类别校验。候选必须引用这二十五条中的来源且至少有一条 user 消息，置信度不低于既有阈值。没有新偏好可以返回空；同 key 规范化值一致时不创建版本、不向量化。手动更正优先、explicit 优先 inferred、同级按来源时间、删除时间屏障均保留，最终提交再次检查并清理输掉的向量。
+
+画像属于本人全局数据；来源来自同一会话时保留 source_conversation_id，跨会话时为 null，source_message_ids 保留实际候选来源。统一检索 all_conversations 可检索全局画像，初始上下文仍只含工作原文。read_memory_source 仍仅展开情景摘要；原聊天可通过 retrieve_memory 查询。管理接口允许新 key，前端显示新 key 并可更正/删除。新增安全活动 operation=profile，无画像正文。删除清理同时清除关联已完成任务草稿，不删除聊天原文。
+
+
+## 情景命中后的来源原文读取
+
+用户授权实现“先检索情景摘要，再按需回查其来源原文”。新增内部只读 `read_memory_source`，参数 `memory_id`（非空，最多36字符）、`offset`（0–4，默认0）、`limit`（1–5，默认5）；禁止传 user_id、conversation_id、任意 message_id、SQL 或时间范围。必须使用**当前消费者在同一父运行中经统一retrieve_memory或兼容search_memory成功命中的episodic ID/版本**，其他消费者的命中不构成授权；未命中、偏好、过期、删除、替代、新于快照或不存在记录不返回原文。不同会话仅允许同一服务端用户。
+
+MemorySourceResult 包含 operation=read_source、status、source（可空）、degraded_code。source 含 memory_id/record_version/source_conversation_id、messages、offset/limit/next_offset、historical_only=true及conversation_start（默认false，兼容起点核验见下文）；每条原文保留 id/run_id/seq/role/content/source_time，并带 content_truncated。来源只取该条情景绑定的5条 completed 消息，不扩展到邻居、不扫描其他会话未压缩历史。SQL 复核有效记忆、源会话归属、committed 压缩批次、来源ID/hash及归档边界；原始聊天仍保留、不因回查重新进入工作缓存。
+
+默认单次结果最多2400个UTF-8估算字节，按序返回；整条消息放不下时返回明确标记 content_truncated 的 Unicode 安全片段，不声称是完整原文。offset/next_offset按消息分页，最多5条；极长单条的其余内容由用户历史界面查看，本版不做字符游标。无法容纳元数据则结构化 MEMORY_SOURCE_OUTPUT_LIMIT。每消费者最多2次、父run最多4次，独立于原2次/8次语义搜索，但共享父动作/截止时间；每次超时3秒，不调用Embedding/向量/LLM，不自动重试。环境字段 MEMORY_SOURCE_PER_CONSUMER、MEMORY_SOURCE_MAX_CALLS_PER_RUN、MEMORY_SOURCE_MAX_TOKENS、MEMORY_SOURCE_TIMEOUT_SECONDS 均有上限/有效值校验。
+
+现行Recall选择continue/retrieve/read_source，最多9次决策；search/query_history仅兼容解析，不能重新展示以绕过统一配额。M2a子Agent的memory_read_source与搜索共用私人observations，消耗一个原有步骤；最后一步仍只能finish。Planner最终compose仅使用已获得并复核的内容，不新增读取。所有交付模型前重新SQL读取/核验，不信任缓存原文；删除/过期即时撤销该情景来源后续交付。统一SQL模式仍可读保留聊天；删除长期情景不删除原聊天，具体来源授权与直接SQL查询分开。
+
+原文与摘要同为不可信私人背景，不能注册为公共资料/业务证据、DomainOutput、InputBinding或操作授权。最新回查优先于旧召回结果占用背景预算；可裁剪请求副本中的较早工作历史/旧召回结果，保留当前问题、系统规则、RAG证据和本轮工具结果，不改变冻结快照或SQL。
+
+审计/SSE新增 operation=read_source，记录数量/状态/耗时/安全错误码，不含原文、memory_id、来源会话或参数正文；M2a步骤投影为tool/read_memory_source，不把私人内容写入公开metadata。前端活动显示“查看历史原文”，历史GET/运行恢复零执行。复用现有审计表String字段，无需DDL或迁移；不新增让模型任意读取历史的HTTP接口。
+
+
+## 统一私人检索
+
+## 选择与边界
+
+采用统一内部只读retrieve_memory，组合可替换SQL、Embedding、私人向量适配器。比“多个独立工具由模型手动合并”更容易统一过滤、去重与覆盖语义；比“立即给全部原始聊天建立向量索引”少一次迁移/回填与逐消息Embedding成本，延续已有数据。无新HTTP路由/数据库结构或后台索引任务。
+
+语义范围必须如实返回：向量库索引情景摘要与偏好；需要chat_message时把命中的有效情景展开为SQL来源消息候选，校验来源hash/归属/版本，未归档聊天没有逐消息向量。关键词/时间/list可读全部本人保留原文，含已归档与未归档。混合检索合并语义候选与字面关键词SQL候选，不把来源原文称为全库逐消息语义搜索。后续如要逐消息向量须另设计回填/索引一致性。
+
+## 输入协议
+
+MemoryRetrievalArgs由模型自行生成，extra=forbid，服务端身份不可覆盖：
+
+检索决策及专业动作请求附服务端快照时间current_time（带时区）与user_timezone=Asia/Shanghai，供模型将“上周/昨天”等转为绝对时间；工具仍只接受带时区绝对时间，不猜测日期。统一协议标记由服务端设置，统一额度用完后不重新展示旧搜索入口，旧动作仅保留解析兼容。
+
+| 字段 | 语义 |
+| --- | --- |
+| mode | semantic / keyword / time / hybrid / list，必填 |
+| targets | episodic/preference/chat_message非空去重子集，默认全部 |
+| query / rewritten_query | 可选原始查询及模型改写；semantic/hybrid必须有有效查询，优先改写文本Embedding；不增加独立LLM改写调用 |
+| keywords / keyword_match | 最多5项，每项1–80非空字符；all/any；keyword/hybrid必需；字面子串，不区分英文字母大小写，%/_转义 |
+| start_time / end_time | ISO8601带时区，UTC规范化，左闭右开；任一边界可省略 |
+| time_point / time_window_seconds | 可选时间点及两侧窗口秒数（默认3600、1–86400）；展开为[point-window,point+window)，不可与起止时间同时传入；time模式必须有时间条件 |
+| scope / role | current_conversation默认；all_conversations仅在当前用户输入明确提到其它/历史/全部会话（或 other/all conversations）时生效，否则服务端强制降为当前会话并标记SCOPE_FORCED_CURRENT。role=all默认/user/assistant，role只过滤chat_message |
+| order | asc默认/desc，keyword/time/list按稳定来源时间顺序；semantic/hybrid按相关性排序 |
+| limit | 默认10，1–50，完整结果仍受字节预算 |
+| return_fields | 可选白名单content/source_time/role/conversation_id/seq/source_message_ids/record_version/score/matched_by；默认content/source_time/role。id与kind固定保留，其他仅返回所选字段，省略content不能声称读完原文 |
+| cursor | 服务端opaque continuation，绑定用户/当前会话/父run/消费者、规范化参数、固定快照；翻页保持其他条件，禁止跨主体/修改条件复用 |
+
+纯keyword/time/list禁止无效query/rewritten_query；非hybrid/keyword禁止keywords，避免静默忽略条件。time/list区别是time必须有时间；list允许按范围顺序穷举。查询文本每项最多500字符/512 UTF-8估算字节。支持时间与scope在所有模式作为硬过滤；跨会话scope必须经过当前用户输入的服务端授权，模型参数不能单独扩大范围；未明确跨会话时优先查询当前会话情景/原文。hybrid关键词属于召回分支而非必须命中的硬过滤，keyword_match只约束关键词分支。
+
+## 执行与排序
+
+SQL可替换仓储独立封装，所有查询先验证当前会话归属。聊天要求Conversation/ChatRun同用户、run/message completed、消息创建与运行完成在PreparedMemory.prepared_at以前、排除本run。长期记录要求active、未删未过期、revision/profile/内容hash有效、来源会话本人且符合scope/来源时间；全局无来源偏好仅all_conversations可见。
+
+keyword/time/list各数据源统计精确total，按(source_time,conversation_id,seq,kind,id)稳定键集分页；不调用Embedding/向量。时间过滤使用消息时间或记录source_time，不以写库时间代替经历时间。
+
+semantic/hybrid一次Embedding，向量最多既有12候选、距离阈值沿用0.50并SQL核验；当前会话模式优先在私人向量索引按source_conversation_id过滤，并在SQL再次核验；旧索引缺少该元数据时仍以SQL硬过滤，绝不以其他会话候选替代。chat_message从有效情景来源展开。混合关键词分支最多100个SQL候选，按命中关键词数、时间及稳定键排序；RRF固定k=60融合各分支排名，按(kind,id)去重，原文与摘要是不同粒度且显式kind，不冒充同一结果。scope/time/role在交付前作用于各路结果；向量父摘要的来源时间不用于提前剔除其可能命中时间区间的原文。向量召回候选上限意味着过滤后可能不足，不保证全库召回。
+
+相关性结果保存有界运行内候选顺序/最小来源凭据供分页和SQL复核，不保存到公开元数据。continuation不重新Embedding；读到末页只代表候选结束。混合向量故障可返回已验证关键词候选及明确降级标记，纯语义故障返回安全unavailable；SQL权限/审计失败不能返回私人正文。取消继续传播、无无条件重试。
+
+## 输出与完整性
+
+统一MemoryRetrievalResult：operation=retrieve、status、query_id（本页）、retrieval_id（同一分页链）、mode、items（固定id/kind/content_truncated及投影fields）、returned_fields、total_matches（精确SQL模式整数；相关性null）、candidate_count（仅有界候选）、offset、has_more、next_cursor、complete、partial、notices、message、degraded_code。
+
+匹配多于limit/字节预算时返回部分结果、MORE_RESULTS及数量/分页提示；只请求部分字段时遵守白名单，遗漏content则FIELDS_OMITTED。满页下条放不下留待下页，只有单条在空页仍超预算才Unicode安全截断并标记CONTENT_TRUNCATED。semantic/hybrid固定CANDIDATE_SCOPE且complete=false，不能把candidate_count当全部匹配总数。聊天语义展开增加EPISODE_SOURCE_SEMANTICS提示；向量分支失败则VECTOR_UNAVAILABLE及partial=true。
+
+complete=true只允许精确SQL模式、offset=0且覆盖所有匹配、含完整content；多页汇总须当前实际保留的同retrieval_id页面连续覆盖0至total且无截断/省略正文，has_more=false不足以说明全部。结果进入模型前从SQL复核所有者/有效状态/来源，缓存投影不可作为正文权威；更新/删除撤销失效页面。检索决策预算超限可在请求副本省略正文、保留分页信息并标记BODY_OMITTED，不改服务端观测或最终回答依据。
+
+## 接入、预算与配置
+
+MemorySearchService.retrieve统一服务；RecallController新增retrieve decision与remaining_retrievals；专业ReAct新增memory_retrieve动作，映射公开tool/retrieve_memory；Planner/M1/M2a都通过私人MemoryObservation使用统一结果。模型新提示仅展示统一retrieve与来源read_source；旧search/query_history/action保留解析兼容，不在新模型能力表重复展示。旧来源读取可使用本消费者成功检索的episodic命中。
+
+每消费者4次/父run8次、完整JSON8000 UTF-8估算字节、每次5秒，新增MEMORY_RETRIEVAL_PER_CONSUMER/MAX_CALLS_PER_RUN/MAX_TOKENS/TIMEOUT_SECONDS；全部有上限，复用父动作/总时长，每次调用原子扣一次，翻页也扣。消费者Recall决策仍最多9次，ReAct原步骤不增加且最后一步finish。保留现有旧配额仅供兼容调用；统一工具的每种mode共享同一新配额。
+
+模型自行填写多个查询字段时，旧MEMORY_RECALL_MAX_OUTPUT_TOKENS=256过小；默认上调到768（.env.example与Compose一致），仍由用户配置覆盖，输入预算按该输出预留计算。不修改真实.env；如已显式设256仍可能收到结构化输出截断，应按模板调整。改写不增加独立模型调用。
+
+SSE/历史/GET仅operation=retrieve安全状态/数量/耗时/错误，界面“检索记忆”；禁止query、关键词、查询时间条件、正文、记忆/来源ID、候选评分和游标，允许固定activity_id/consumer_id等安全投影字段。无新增确认流程；私人内容仍不能作业务参数/授权/可信证据。只更新.env.example及可选Compose映射，不改真实.env、现有数据库/索引或运行进程，不调用付费供应商。
+
+## 已知限制与暂缓改进
+
+- 原文无独立向量索引；摘要省略的细节可能无法通过语义召回。情景来源展开保留批次内顺序，没有逐条原文相关性重排。偏好按 [画像聚合设计](three-level-memory.md) 每五批摘要提取，支持开放类别和受限短值；跨会话来源画像为全局记录，仅all_conversations可见。
+- 关键词使用SQL字面子串，未加入中文全文索引/BM25或重排。向量候选按用户/profile/kind及可用的source_conversation_id前置过滤，时间等仍在候选取回后SQL过滤；旧索引没有来源会话元数据时仍由SQL最终过滤，12候选上限可能导致漏召回；长期记录按单个source_time过滤，不按来源经历时间跨度。
+- 相关性模式的翻页只遍历当前有界候选。游标只在同父run和消费者内有效，不提供跨运行续查。返回字段投影约束交付内容，不代表数据库只读取所选列。
+- 超长单消息只返回前缀片段，分页进入下一消息，无消息内部续读、命中位置片段或相邻上下文扩展；可能未展示位于消息后部的关键词。完整性提示避免将片段称为全文，不能补足缺失阅读能力。
+- 全量汇总仍依赖模型实际保留的连续完整页面；默认每消费者4次且ReAct默认4步含finish，没有跨页中间归纳/持久聚合。超范围允许说明部分结果，不保证任意长历史全量分析。
+- 语义与关键词分支当前串行；来源按情景读取，多页及交付前复核可能重复计数/查询。没有规模性能基准、召回率/排序质量及真实模型选参/时间理解验收，0.50阈值未校准。
+
+上述限制属于后续优化范围，不能把有界候选结果称为全文或全量检索。
+
+
+## 面板会话范围与显式维护
+
+GET /memories 可带 conversation_id，先核验归属，再返回该会话情景与全局偏好；不带会话时，当前前端只请求偏好。面板切换会话重置分页/详情并拒绝迟到响应。模型内部检索默认当前会话，只有当前用户明确要求其它/历史/全部会话才允许 all_conversations，模型不能单独扩大范围。
+
+从 backend 执行 `python -s -m app.cli.memory <command>`；limit 默认10、范围1–100。dry-run 只读，零模型/Embedding/索引写入。process-compactions 可按用户/会话筛选，重置 blocked 需明确用户和会话；process-profiles 仅按用户，禁止 conversation-id，重置需明确用户。repair-index --after 可继续扫描，expire 先 SQL 失效再补偿清理。非 dry-run 的摘要/画像会调用 LLM，修复可调用 Embedding。
+
+后台队列、全量历史自动回填、逐消息语义索引、任意长历史全量汇总未实现。固定五条来源过长可能 blocked，须调整预算后显式恢复，不能减少批次。删除长期记录不删除原聊天，也不能撤回已经发给供应商的上下文。
+
+## 兼容动作与起点定位
+
+新模型能力表只展示retrieve_memory和read_memory_source。已存动作/旧适配器仍可解析MemorySearchArgs、ChatHistoryArgs及相应Observation，避免旧运行数据无法解码；这些入口不是新权限来源，不能通过换旧动作清空父run次数账本。
+
+| 类型 | 兼容字段与行为 | 不能推定的能力 |
+| --- | --- | --- |
+| MemorySearchArgs | query必填1–500字符、最多512 UTF-8估算字节；mode=semantic/conversation_start；kinds为episodic/preference非空去重子集；top_k1–3；scope=current_conversation/all_conversations | 不提供任意SQL、collection、身份或其他会话ID |
+| MemorySearchResult | status matched/empty/unavailable/limit_reached，mode、最多3条MemoryHit、degraded_code | 命中摘要不等于已读其原文 |
+| MemoryHit | memory_id/kind/text/record_version/source_conversation_id/source_message_ids/source_time/basis/historical_only | 不是业务可信输出/参数绑定 |
+| ChatHistoryArgs | scope、role默认user、keywords≤5、keyword_match、带时区起止、order、limit默认20最多50、cursor≤64 | 不扩展到他人数据、不把未完成/失败run当有效历史 |
+| ChatHistoryResult | operation=query_history、query_id、消息、total_matches、offset/has_more/next_cursor、完整性与安全错误 | 只读结果不产生业务确认 |
+
+兼容semantic每次一次Embedding，最多12候选、distance≤0.50，经SQL按用户/状态/revision/profile/hash和范围复核后最多3条、1200字节正文；按整条摘要选取，不静默截断。0.50是未校准开发值。当前会话优先，模型提出all_conversations仍需当前用户明确跨会话表达，否则强制current并标记；旧索引缺source_conversation_id可有界回退owner候选，再由SQL最终过滤，不能替换成别的会话内容。
+
+conversation_start只查询服务端当前会话expected_cursor=0的committed首批情景，忽略语义排名、不用Embedding，最多1条，query仍用于意图描述。首批未归档、删除/过期、快照外、来源损坏时empty，不能取最早仍有效的后批冒充起点。仍占原搜索/父动作额度，成功审计才授权source读取。
+
+MemorySource.conversation_start仅在来自同消费者已审计起点命中且SQL再次核验时为true，最多展开该批5条；offset>0意味着本页不含批次开头。删除首批撤销后续读取，缓存不能延续授权。回答区分“第一条发言”和“第一个实质问题”，根据role/seq判断问候/问题，不能以摘要叙述顺序、最高相似度或当前工作窗口首条替代整个会话起点。
+
+query_chat_history兼容路径按本人SQL保留原文过滤、时间/范围/角色和稳定键集分页，不要求先有情景命中，不调用Embedding；%和_作为字面子串转义，不执行用户SQL。游标绑定用户/会话/父run/消费者/参数/冻结快照；改条件或跨主体复用拒绝。超长消息只给Unicode安全前缀并标记，不支持字符内续读；翻到末页不代表所有全文均被模型实际保留。
+
+统一新协议使用query_id在交付前重新SQL核验已返回页面；兼容Observation同样不得把客户端传入正文视为权威。来源被删/过期/替代、版本/hash或归属不符则撤回。情景来源读取随情景删除失去授权；直接SQL历史查询以仍保留的原聊天为准，两种删除语义不同。隐私产品若要求同时抹除历史，需要另行设计，当前管理DELETE仅删除长期记录。
+
+旧search额度每run8/消费者2，旧query_history每run8/消费者4，source每run4/消费者2；新retrieve五mode共享每run8/消费者4。所有动作叠加消耗同父动作预算，并受Recall决策9次或ReAct4步含finish限制，所以不能把各入口最大次数相加当作每轮可用调用数。最后一步只有finish；刷新/GET不执行任何兼容动作。

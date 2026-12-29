@@ -17,7 +17,7 @@ def authorize_v5_action(value,task_id,kind,name,*,internal_step=False):
         allowed=AGENT_TOOLS.get(task.agent_id,frozenset()) if task else frozenset()
     valid=task is not None and ((kind=='tool' and name in allowed) or (kind=='retrieve' and name=='knowledge_search' and 'knowledge_search' in allowed) or (kind=='finish' and name=='finish'))
     # Knowledge retrieval is intentionally absent from the legacy model tool list.
-    if task and kind in ('tool','retrieve') and name=='knowledge_search':
+    if task and kind in ('tool','retrieve') and name in ('knowledge_search','knowledge_read'):
         agent=task.assignment.agent_id if metadata.execution_kind=='planner_loop' else task.agent_id
         valid=agent=='knowledge_agent'
     if internal_step and task and kind=='tool' and name in ('search_memory','read_memory_source','query_chat_history','retrieve_memory'):
